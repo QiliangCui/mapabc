@@ -1,0 +1,408 @@
+import { PRESET_REGIONS, getRegionById } from './regions.js';
+import { discoverAnimalsForRegion, geocodePlace } from './animalDiscovery.js';
+import {
+  findPrefixMatches,
+  formatAnimalLabel,
+  matchAnimalGuess
+} from './typingMatcher.js';
+import { SoundController } from './audio.js';
+import { launchConfetti } from './confetti.js';
+import { MapView } from './mapView.js';
+
+const elements = {
+  currentRegionName: document.getElementById('current-region-name'),
+  btnChangeMap: document.getElementById('btn-change-map'),
+  progressCount: document.getElementById('progress-count'),
+  starBar: document.getElementById('star-bar'),
+  animalInput: document.getElementById('animal-input'),
+  typingHint: document.getElementById('typing-hint'),
+  btnSoundToggle: document.getElementById('btn-sound-toggle'),
+  btnCaseToggle: document.getElementById('btn-case-toggle'),
+  btnNewRound: document.getElementById('btn-new-round'),
+  foundChips: document.getElementById('found-chips'),
+  mapRegionTitle: document.getElementById('map-region-title'),
+  mapRegionTagline: document.getElementById('map-region-tagline'),
+  mapStatusPill: document.getElementById('map-status-pill'),
+  mapStage: document.getElementById('map-stage'),
+  leafletEl: document.getElementById('leaflet-map'),
+  fallbackSvgEl: document.getElementById('fallback-svg-map'),
+  connectorsSvgEl: document.getElementById('connectors-svg'),
+  cardsLayerEl: document.getElementById('cards-layer'),
+  confettiLayerEl: document.getElementById('confetti-layer'),
+  loadingBanner: document.getElementById('loading-banner'),
+  mapPickerModal: document.getElementById('map-picker-modal'),
+  btnCloseMapModal: document.getElementById('btn-close-map-modal'),
+  placeSearchForm: document.getElementById('place-search-form'),
+  placeSearchInput: document.getElementById('place-search-input'),
+  placeSearchStatus: document.getElementById('place-search-status'),
+  presetRegionsGrid: document.getElementById('preset-regions-grid'),
+  completionModal: document.getElementById('completion-modal'),
+  completionSubtitle: document.getElementById('completion-subtitle'),
+  btnNewAnimals: document.getElementById('btn-new-animals'),
+  btnPlayAgain: document.getElementById('btn-play-again'),
+  btnChangeMapModal: document.getElementById('btn-change-map-modal')
+};
+
+const sound = new SoundController();
+
+const state = {
+  region: getRegionById('united-states'),
+  animals: [],
+  displayCase: 'upper',
+  roundToken: 0,
+  isOfflineMap: false
+};
+
+const mapView = new MapView(
+  {
+    stageEl: elements.mapStage,
+    leafletEl: elements.leafletEl,
+    fallbackSvgEl: elements.fallbackSvgEl,
+    connectorsSvgEl: elements.connectorsSvgEl,
+    cardsLayerEl: elements.cardsLayerEl
+  },
+  {
+    onCardClick(animal) {
+      sound.speakWord(animal.name);
+      const display = formatAnimalLabel(animal.name, state.displayCase);
+      setHint(`Listen and type: ${display}`, 'is-match-preview');
+      focusInput();
+    },
+    onTileStatusChange(isOffline) {
+      state.isOfflineMap = isOffline;
+      updateMapStatusPill();
+    }
+  }
+);
+
+function focusInput() {
+  if (!elements.mapPickerModal.hidden || !elements.completionModal.hidden) return;
+  elements.animalInput?.focus();
+}
+
+function setHint(text, mode = '') {
+  elements.typingHint.textContent = text;
+  elements.typingHint.className = 'typing-hint';
+  if (mode) {
+    elements.typingHint.classList.add(mode);
+  }
+}
+
+function updateMapStatusPill() {
+  const count = state.animals.length;
+  if (count === 0) {
+    elements.mapStatusPill.textContent = 'Finding animals...';
+    return;
+  }
+  elements.mapStatusPill.textContent = state.isOfflineMap
+    ? `${count} animals (Storybook Atlas)`
+    : `${count} animals ready`;
+}
+
+function renderProgress() {
+  const total = state.animals.length || 10;
+  const matched = state.animals.filter((a) => a.matched).length;
+  elements.progressCount.textContent = `${matched} / ${total}`;
+
+  elements.starBar.replaceChildren();
+  for (let i = 0; i < total; i += 1) {
+    const star = document.createElement('span');
+    star.className = i < matched ? 'star-pip is-lit' : 'star-pip';
+    star.textContent = '★';
+    star.setAttribute('aria-hidden', 'true');
+    elements.starBar.appendChild(star);
+  }
+
+  const foundAnimals = state.animals.filter((a) => a.matched);
+  elements.foundChips.replaceChildren();
+  if (foundAnimals.length === 0) {
+    const empty = document.createElement('span');
+    empty.className = 'found-empty';
+    empty.textContent = 'Type a name to collect your first star!';
+    elements.foundChips.appendChild(empty);
+    return;
+  }
+
+  for (const animal of foundAnimals) {
+    const chip = document.createElement('span');
+    chip.className = 'found-chip';
+    chip.textContent = `★ ${formatAnimalLabel(animal.name, state.displayCase)}`;
+    elements.foundChips.appendChild(chip);
+  }
+}
+
+function renderRegionPicker() {
+  elements.presetRegionsGrid.replaceChildren();
+  for (const region of PRESET_REGIONS) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'region-option-btn';
+    btn.dataset.regionId = region.id;
+    if (region.id === state.region.id) {
+      btn.classList.add('is-active');
+    }
+
+    const badge = document.createElement('span');
+    badge.className = 'region-badge-pill';
+    badge.style.backgroundColor = region.color;
+    badge.textContent = region.badge;
+
+    const name = document.createElement('span');
+    name.className = 'region-option-name';
+    name.textContent = region.name;
+
+    const tagline = document.createElement('span');
+    tagline.className = 'region-option-tagline';
+    tagline.textContent = region.tagline;
+
+    btn.appendChild(badge);
+    btn.appendChild(name);
+    btn.appendChild(tagline);
+
+    btn.addEventListener('click', () => {
+      closeMapPicker();
+      loadRegion(region);
+    });
+
+    elements.presetRegionsGrid.appendChild(btn);
+  }
+}
+
+function openMapPicker() {
+  renderRegionPicker();
+  elements.placeSearchStatus.textContent = '';
+  elements.mapPickerModal.hidden = false;
+  elements.placeSearchInput.focus();
+}
+
+function closeMapPicker() {
+  elements.mapPickerModal.hidden = true;
+  focusInput();
+}
+
+function openCompletionModal() {
+  elements.completionSubtitle.textContent = `Great typing on ${state.region.name}!`;
+  elements.completionModal.hidden = false;
+  launchConfetti(elements.confettiLayerEl, { count: 42, originX: 50, originY: 45 });
+  sound.playCelebrationFanfare();
+}
+
+function closeCompletionModal() {
+  elements.completionModal.hidden = true;
+}
+
+async function loadRegion(region, options = {}) {
+  const token = ++state.roundToken;
+  state.region = region;
+  closeCompletionModal();
+
+  elements.currentRegionName.textContent = region.name;
+  elements.mapRegionTitle.textContent = region.name;
+  elements.mapRegionTagline.textContent = region.tagline;
+  elements.loadingBanner.hidden = false;
+  elements.animalInput.value = '';
+  setHint('Look at a picture on the map and type its English name!');
+
+  mapView.setRegion(region);
+
+  const avoidNames = options.avoidNames || [];
+  const result = await discoverAnimalsForRegion(region, { avoidNames, count: 10 });
+  if (token !== state.roundToken) return;
+
+  state.animals = result.animals.map((animal) => ({ ...animal, matched: false }));
+  elements.loadingBanner.hidden = true;
+
+  mapView.renderAnimals(state.animals);
+  renderProgress();
+  updateMapStatusPill();
+  focusInput();
+}
+
+function resetCurrentRound() {
+  closeCompletionModal();
+  state.animals = state.animals.map((animal) => ({ ...animal, matched: false }));
+  elements.animalInput.value = '';
+  mapView.updateCardStates(state.animals, new Set());
+  renderProgress();
+  setHint('Fresh round! Type an animal name from the map.');
+  focusInput();
+}
+
+function handleAnimalMatch(matchedAnimal) {
+  matchedAnimal.matched = true;
+  elements.animalInput.value = '';
+
+  const coords = mapView.celebrateCard(matchedAnimal.id);
+  mapView.updateCardStates(state.animals, new Set());
+  renderProgress();
+
+  launchConfetti(elements.confettiLayerEl, {
+    count: 22,
+    originX: coords?.xPct ?? 50,
+    originY: coords?.yPct ?? 50
+  });
+  sound.playMatchChime();
+  sound.speakWord(matchedAnimal.name);
+
+  const label = formatAnimalLabel(matchedAnimal.name, state.displayCase);
+  const doneCount = state.animals.filter((a) => a.matched).length;
+
+  if (doneCount >= state.animals.length) {
+    setHint(`Yay! You found ${label} — all 10 stars!`, 'is-positive');
+    openCompletionModal();
+  } else {
+    setHint(`Awesome! You found ${label}! (${doneCount} / ${state.animals.length})`, 'is-positive');
+    focusInput();
+  }
+}
+
+function handleTypingInput() {
+  const raw = elements.animalInput.value;
+  if (!raw.trim()) {
+    mapView.updateCardStates(state.animals, new Set());
+    setHint('Look at a picture on the map and type its English name!');
+    return;
+  }
+
+  const exact = matchAnimalGuess(raw, state.animals);
+  if (exact.status === 'matched') {
+    handleAnimalMatch(exact.animal);
+    return;
+  }
+
+  const prefixMatches = findPrefixMatches(raw, state.animals);
+  const highlightIds = new Set(prefixMatches.map((a) => a.id));
+  mapView.updateCardStates(state.animals, highlightIds);
+
+  if (prefixMatches.length === 1) {
+    const preview = formatAnimalLabel(prefixMatches[0].name, state.displayCase);
+    setHint(`Almost there: ${preview}`, 'is-match-preview');
+  } else if (prefixMatches.length > 1) {
+    setHint(`${prefixMatches.length} animals start with "${raw.trim()}"`, 'is-match-preview');
+  } else if (exact.status === 'already-matched') {
+    setHint('Already found! Try another animal on the map.');
+  } else {
+    setHint('Keep typing! Check the spelling under the picture.');
+  }
+}
+
+function handleTypingKeydown(event) {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();
+
+  const raw = elements.animalInput.value;
+  if (!raw.trim()) return;
+
+  const exact = matchAnimalGuess(raw, state.animals);
+  if (exact.status === 'matched') {
+    handleAnimalMatch(exact.animal);
+    return;
+  }
+
+  if (exact.status === 'already-matched') {
+    setHint('Already found! Try another animal on the map.');
+    elements.animalInput.value = '';
+    mapView.updateCardStates(state.animals, new Set());
+    focusInput();
+    return;
+  }
+
+  elements.animalInput.classList.remove('is-shake');
+  void elements.animalInput.offsetWidth;
+  elements.animalInput.classList.add('is-shake');
+  setHint('Not quite! Check the letters below a picture.');
+  focusInput();
+}
+
+async function handlePlaceSearch(event) {
+  event.preventDefault();
+  const query = elements.placeSearchInput.value.trim();
+  if (!query) {
+    elements.placeSearchStatus.textContent = 'Type a city, country, or region name.';
+    return;
+  }
+
+  elements.placeSearchStatus.textContent = `Searching for "${query}"...`;
+  const customRegion = await geocodePlace(query);
+  if (!customRegion) {
+    elements.placeSearchStatus.textContent =
+      'Could not find that place right now. Try another name or pick a preset map!';
+    return;
+  }
+
+  elements.placeSearchInput.value = '';
+  closeMapPicker();
+  loadRegion(customRegion);
+}
+
+function wireEvents() {
+  elements.animalInput.addEventListener('input', handleTypingInput);
+  elements.animalInput.addEventListener('keydown', handleTypingKeydown);
+
+  elements.btnSoundToggle.addEventListener('click', () => {
+    const next = !sound.isEnabled();
+    sound.setEnabled(next);
+    elements.btnSoundToggle.setAttribute('aria-pressed', String(next));
+    elements.btnSoundToggle.textContent = next ? 'Sound: ON' : 'Sound: OFF';
+    if (next) {
+      sound.playMatchChime();
+    }
+    focusInput();
+  });
+
+  elements.btnCaseToggle.addEventListener('click', () => {
+    state.displayCase = state.displayCase === 'upper' ? 'lower' : 'upper';
+    const isUpper = state.displayCase === 'upper';
+    elements.btnCaseToggle.setAttribute('aria-pressed', String(isUpper));
+    elements.btnCaseToggle.textContent = isUpper ? 'ABC / abc: ABC' : 'ABC / abc: abc';
+    mapView.setDisplayCase(state.displayCase);
+    renderProgress();
+    focusInput();
+  });
+
+  elements.btnChangeMap.addEventListener('click', openMapPicker);
+  elements.btnCloseMapModal.addEventListener('click', closeMapPicker);
+  elements.mapPickerModal.addEventListener('click', (event) => {
+    if (event.target === elements.mapPickerModal) {
+      closeMapPicker();
+    }
+  });
+
+  elements.placeSearchForm.addEventListener('submit', handlePlaceSearch);
+
+  elements.btnNewRound.addEventListener('click', () => {
+    const avoidNames = state.animals.map((a) => a.name);
+    loadRegion(state.region, { avoidNames });
+  });
+
+  elements.btnNewAnimals.addEventListener('click', () => {
+    const avoidNames = state.animals.map((a) => a.name);
+    loadRegion(state.region, { avoidNames });
+  });
+
+  elements.btnPlayAgain.addEventListener('click', resetCurrentRound);
+
+  elements.btnChangeMapModal.addEventListener('click', () => {
+    closeCompletionModal();
+    openMapPicker();
+  });
+
+  let rafPending = false;
+  const scheduleRelayout = () => {
+    if (rafPending) return;
+    rafPending = true;
+    requestAnimationFrame(() => {
+      rafPending = false;
+      mapView.relayout();
+    });
+  };
+
+  window.addEventListener('resize', scheduleRelayout);
+  if (typeof ResizeObserver !== 'undefined') {
+    const observer = new ResizeObserver(scheduleRelayout);
+    observer.observe(elements.mapStage);
+  }
+}
+
+wireEvents();
+loadRegion(state.region);

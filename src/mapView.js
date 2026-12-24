@@ -1,0 +1,468 @@
+import { WORLD_LAND_POLYGONS, projectLatLngToViewport } from './regions.js';
+import { solveCardLayout } from './layoutSolver.js';
+import { createAnimalStickerDataUri } from './stickers.js';
+import { isSafeHttpsUrl } from './animalDiscovery.js';
+import { formatAnimalLabel } from './typingMatcher.js';
+
+const SVG_NS = 'http://www.w3.org/2000/svg';
+const TILE_URL =
+  'https://{s}.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}{r}.png';
+
+function isGrayscaleWatermarkTile(tileImg) {
+  if (!tileImg || !tileImg.complete || !tileImg.naturalWidth) return false;
+  try {
+    const size = 32;
+    const canvas = document.createElement('canvas');
+    canvas.width = size;
+    canvas.height = size;
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) return false;
+    ctx.drawImage(tileImg, 0, 0, size, size);
+    const { data } = ctx.getImageData(0, 0, size, size);
+    let maxChroma = 0;
+    let nearWhite = 0;
+    const total = size * size;
+    for (let i = 0; i < data.length; i += 4) {
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const chroma = Math.max(Math.abs(r - g), Math.abs(g - b), Math.abs(r - b));
+      if (chroma > maxChroma) maxChroma = chroma;
+      if (r >= 242 && g >= 242 && b >= 240 && chroma <= 4) {
+        nearWhite += 1;
+      }
+    }
+    // CartoDB "API KEY REQUIRED" watermark tile has neutral/slate-gray text (chroma <= 18)
+    // on a >70% near-white canvas, unlike colored pastel Voyager ocean/land tiles.
+    return maxChroma <= 18 && nearWhite >= total * 0.7;
+  } catch {
+    return false;
+  }
+}
+
+export class MapView {
+  constructor(elements, handlers = {}) {
+    this.stageEl = elements.stageEl;
+    this.leafletEl = elements.leafletEl;
+    this.fallbackSvgEl = elements.fallbackSvgEl;
+    this.connectorsSvgEl = elements.connectorsSvgEl;
+    this.cardsLayerEl = elements.cardsLayerEl;
+    this.onCardClick = handlers.onCardClick || (() => {});
+    this.onTileStatusChange = handlers.onTileStatusChange || (() => {});
+
+    this.leafletMap = null;
+    this.tileLayer = null;
+    this.tileErrors = 0;
+    this.tileLoadedCount = 0;
+    this.useFallbackTiles = false;
+    this.currentRegion = null;
+    this.currentAnimals = [];
+    this.displayCase = 'upper';
+    this.cardElements = new Map();
+    this.lastPlacements = new Map();
+    this.tileFallbackTimer = null;
+
+    this._initMap();
+  }
+
+  _initMap() {
+    const hasLeaflet =
+      typeof window !== 'undefined' &&
+      typeof window.L !== 'undefined' &&
+      this.leafletEl;
+
+    if (!hasLeaflet) {
+      this._activateFallbackMap();
+      return;
+    }
+
+    try {
+      this.leafletMap = window.L.map(this.leafletEl, {
+        zoomControl: false,
+        attributionControl: false,
+        scrollWheelZoom: false,
+        doubleClickZoom: false,
+        dragging: false,
+        keyboard: false,
+        boxZoom: false,
+        touchZoom: false,
+        worldCopyJump: false
+      });
+
+      this.tileLayer = window.L.tileLayer(TILE_URL, {
+        subdomains: 'abcd',
+        maxZoom: 18,
+        crossOrigin: true
+      });
+
+      this.tileLayer.on('tileload', (event) => {
+        if (isGrayscaleWatermarkTile(event?.tile)) {
+          this.tileLayer?.setOpacity(0);
+          this._activateFallbackMap();
+          return;
+        }
+        this.tileLoadedCount += 1;
+        if (this.useFallbackTiles) {
+          this.useFallbackTiles = false;
+          this.tileLayer?.setOpacity(1);
+          this.fallbackSvgEl?.classList.remove('is-visible');
+          this.onTileStatusChange(false);
+        }
+      });
+
+      this.tileLayer.on('tileerror', () => {
+        this.tileErrors += 1;
+        if (this.tileErrors >= 3 && this.tileLoadedCount === 0) {
+          this._activateFallbackMap();
+        }
+      });
+
+      this.tileLayer.addTo(this.leafletMap);
+
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        this._activateFallbackMap();
+      }
+    } catch {
+      this.leafletMap = null;
+      this._activateFallbackMap();
+    }
+  }
+
+  _activateFallbackMap() {
+    this.useFallbackTiles = true;
+    this.fallbackSvgEl?.classList.add('is-visible');
+    this._renderFallbackSvg();
+    this.onTileStatusChange(true);
+  }
+
+  setRegion(region) {
+    this.currentRegion = region;
+    this.tileErrors = 0;
+    this.tileLoadedCount = 0;
+    if (this.tileFallbackTimer) {
+      clearTimeout(this.tileFallbackTimer);
+      this.tileFallbackTimer = null;
+    }
+
+    if (this.leafletMap) {
+      this.leafletMap.invalidateSize({ animate: false });
+      this.leafletMap.fitBounds(region.bounds, {
+        padding: [28, 28],
+        animate: false
+      });
+      this.tileFallbackTimer = setTimeout(() => {
+        if (this.tileLoadedCount === 0 && !this.useFallbackTiles) {
+          this._activateFallbackMap();
+        }
+      }, 2800);
+    }
+
+    if (this.useFallbackTiles || !this.leafletMap) {
+      this._renderFallbackSvg();
+    }
+  }
+
+  setDisplayCase(displayCase) {
+    this.displayCase = displayCase;
+    for (const animal of this.currentAnimals) {
+      const card = this.cardElements.get(animal.id);
+      if (!card) continue;
+      const label = card.querySelector('.card-label');
+      if (label) {
+        label.textContent = formatAnimalLabel(animal.name, this.displayCase);
+      }
+    }
+  }
+
+  _projectPoint(lat, lng) {
+    const rect = this.stageEl.getBoundingClientRect();
+    const width = Math.max(320, rect.width || 800);
+    const height = Math.max(300, rect.height || 560);
+
+    if (this.leafletMap) {
+      const pt = this.leafletMap.latLngToContainerPoint([lat, lng]);
+      if (Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+        return { x: pt.x, y: pt.y };
+      }
+    }
+
+    const bounds = this.currentRegion?.bounds || [
+      [-60, -160],
+      [70, 160]
+    ];
+    return projectLatLngToViewport(lat, lng, bounds, width, height);
+  }
+
+  _renderFallbackSvg() {
+    if (!this.fallbackSvgEl || !this.stageEl) return;
+    const rect = this.stageEl.getBoundingClientRect();
+    const width = Math.max(320, Math.round(rect.width || 800));
+    const height = Math.max(300, Math.round(rect.height || 560));
+
+    this.fallbackSvgEl.setAttribute('viewBox', `0 0 ${width} ${height}`);
+    this.fallbackSvgEl.replaceChildren();
+
+    const bg = document.createElementNS(SVG_NS, 'rect');
+    bg.setAttribute('width', String(width));
+    bg.setAttribute('height', String(height));
+    bg.setAttribute('fill', '#DFF4FF');
+    this.fallbackSvgEl.appendChild(bg);
+
+    // Subtle ocean latitude/longitude curves for storybook atlas feel.
+    for (let i = 1; i <= 4; i += 1) {
+      const y = Math.round((height * i) / 5);
+      const line = document.createElementNS(SVG_NS, 'line');
+      line.setAttribute('x1', '0');
+      line.setAttribute('y1', String(y));
+      line.setAttribute('x2', String(width));
+      line.setAttribute('y2', String(y));
+      line.setAttribute('stroke', '#CBEAFD');
+      line.setAttribute('stroke-width', '1');
+      line.setAttribute('stroke-dasharray', '6 6');
+      this.fallbackSvgEl.appendChild(line);
+    }
+
+    for (const poly of WORLD_LAND_POLYGONS) {
+      const points = poly
+        .map(([lng, lat]) => {
+          const pt = this._projectPoint(lat, lng);
+          return `${Math.round(pt.x)},${Math.round(pt.y)}`;
+        })
+        .join(' ');
+      const polygon = document.createElementNS(SVG_NS, 'polygon');
+      polygon.setAttribute('points', points);
+      polygon.setAttribute('fill', '#E9F7D4');
+      polygon.setAttribute('stroke', '#B8DFA0');
+      polygon.setAttribute('stroke-width', '2');
+      polygon.setAttribute('stroke-linejoin', 'round');
+      this.fallbackSvgEl.appendChild(polygon);
+    }
+  }
+
+  _getCardDimensions() {
+    const stageWidth = this.stageEl?.getBoundingClientRect().width || 800;
+    if (stageWidth < 740) {
+      return { width: 94, height: 102 };
+    }
+    return { width: 108, height: 114 };
+  }
+
+  renderAnimals(animals) {
+    this.currentAnimals = animals;
+    this.cardElements.clear();
+    this.cardsLayerEl.replaceChildren();
+
+    const { width: cardW, height: cardH } = this._getCardDimensions();
+    this.stageEl.style.setProperty('--card-w', `${cardW}px`);
+    this.stageEl.style.setProperty('--card-h', `${cardH}px`);
+
+    const fragment = document.createDocumentFragment();
+    for (const animal of animals) {
+      const card = document.createElement('button');
+      card.type = 'button';
+      card.className = 'animal-card';
+      card.dataset.animalId = animal.id;
+      card.dataset.matched = animal.matched ? 'true' : 'false';
+      card.setAttribute('aria-label', animal.name);
+      if (animal.matched) {
+        card.classList.add('is-matched');
+      }
+
+      const photoWrap = document.createElement('div');
+      photoWrap.className = 'card-photo-wrap';
+
+      const img = document.createElement('img');
+      img.className = 'card-photo';
+      img.alt = animal.name;
+      img.loading = 'eager';
+      img.referrerPolicy = 'no-referrer';
+      img.setAttribute('referrerpolicy', 'no-referrer');
+
+      const stickerUri = createAnimalStickerDataUri(animal);
+      let loadTimer = null;
+      let retriedWithoutCors = false;
+      const applyStickerFallback = () => {
+        if (loadTimer) {
+          clearTimeout(loadTimer);
+          loadTimer = null;
+        }
+        if (img.dataset.fallbackApplied === '1') return;
+        img.dataset.fallbackApplied = '1';
+        img.removeAttribute('crossorigin');
+        img.crossOrigin = null;
+        img.src = stickerUri;
+        card.classList.add('is-sticker-photo');
+      };
+
+      img.addEventListener('load', () => {
+        if (loadTimer) {
+          clearTimeout(loadTimer);
+          loadTimer = null;
+        }
+      });
+      img.addEventListener('error', () => {
+        if (
+          !retriedWithoutCors &&
+          img.dataset.fallbackApplied !== '1' &&
+          isSafeHttpsUrl(animal.photoUrl)
+        ) {
+          retriedWithoutCors = true;
+          img.removeAttribute('crossorigin');
+          img.crossOrigin = null;
+          img.src = animal.photoUrl;
+          return;
+        }
+        applyStickerFallback();
+      });
+
+      if (isSafeHttpsUrl(animal.photoUrl)) {
+        img.crossOrigin = 'anonymous';
+        img.src = animal.photoUrl;
+        loadTimer = setTimeout(() => {
+          if (!img.complete || img.naturalWidth === 0) {
+            applyStickerFallback();
+          }
+        }, 5000);
+      } else {
+        applyStickerFallback();
+      }
+
+      const badge = document.createElement('span');
+      badge.className = 'card-badge';
+      badge.setAttribute('aria-hidden', 'true');
+      badge.textContent = '★';
+
+      photoWrap.appendChild(img);
+      photoWrap.appendChild(badge);
+
+      const label = document.createElement('span');
+      label.className = 'card-label';
+      label.textContent = formatAnimalLabel(animal.name, this.displayCase);
+
+      card.appendChild(photoWrap);
+      card.appendChild(label);
+
+      card.addEventListener('click', () => {
+        card.classList.remove('is-nudged-bounce');
+        void card.offsetWidth;
+        card.classList.add('is-nudged-bounce');
+        this.onCardClick(animal);
+      });
+
+      this.cardElements.set(animal.id, card);
+      fragment.appendChild(card);
+    }
+
+    this.cardsLayerEl.appendChild(fragment);
+    this.relayout();
+  }
+
+  relayout() {
+    if (!this.stageEl || this.currentAnimals.length === 0) return;
+
+    if (this.leafletMap) {
+      this.leafletMap.invalidateSize({ animate: false });
+      if (this.currentRegion) {
+        this.leafletMap.fitBounds(this.currentRegion.bounds, {
+          padding: [28, 28],
+          animate: false
+        });
+      }
+    }
+
+    if (this.useFallbackTiles || !this.leafletMap) {
+      this._renderFallbackSvg();
+    }
+
+    const rect = this.stageEl.getBoundingClientRect();
+    const stageWidth = Math.max(320, Math.round(rect.width || 800));
+    const stageHeight = Math.max(300, Math.round(rect.height || 560));
+    const { width: cardW, height: cardH } = this._getCardDimensions();
+
+    this.stageEl.style.setProperty('--card-w', `${cardW}px`);
+    this.stageEl.style.setProperty('--card-h', `${cardH}px`);
+
+    const items = this.currentAnimals.map((animal) => {
+      const pt = this._projectPoint(animal.lat, animal.lng);
+      return {
+        id: animal.id,
+        anchorX: pt.x,
+        anchorY: pt.y,
+        width: cardW,
+        height: cardH
+      };
+    });
+
+    const placed = solveCardLayout(
+      items,
+      { width: stageWidth, height: stageHeight, padding: 12 },
+      { gap: 10 }
+    );
+
+    this.lastPlacements.clear();
+    this.connectorsSvgEl.setAttribute('viewBox', `0 0 ${stageWidth} ${stageHeight}`);
+    this.connectorsSvgEl.replaceChildren();
+
+    for (const pos of placed) {
+      this.lastPlacements.set(pos.id, pos);
+      const card = this.cardElements.get(pos.id);
+      if (card) {
+        card.style.left = `${pos.x}px`;
+        card.style.top = `${pos.y}px`;
+      }
+
+      if (pos.isNudged) {
+        const line = document.createElementNS(SVG_NS, 'line');
+        line.setAttribute('x1', String(pos.anchorX));
+        line.setAttribute('y1', String(pos.anchorY));
+        line.setAttribute('x2', String(pos.centerX));
+        line.setAttribute('y2', String(pos.centerY));
+        line.setAttribute('stroke', '#38BDF8');
+        line.setAttribute('stroke-width', '2');
+        line.setAttribute('stroke-dasharray', '4 4');
+        line.setAttribute('stroke-opacity', '0.7');
+        this.connectorsSvgEl.appendChild(line);
+
+        const dot = document.createElementNS(SVG_NS, 'circle');
+        dot.setAttribute('cx', String(pos.anchorX));
+        dot.setAttribute('cy', String(pos.anchorY));
+        dot.setAttribute('r', '4.5');
+        dot.setAttribute('fill', '#F59E0B');
+        dot.setAttribute('stroke', '#FFFFFF');
+        dot.setAttribute('stroke-width', '2');
+        this.connectorsSvgEl.appendChild(dot);
+      }
+    }
+  }
+
+  updateCardStates(animals, highlightedIds = new Set()) {
+    for (const animal of animals) {
+      const card = this.cardElements.get(animal.id);
+      if (!card) continue;
+      card.dataset.matched = animal.matched ? 'true' : 'false';
+      card.classList.toggle('is-matched', Boolean(animal.matched));
+      card.classList.toggle('is-prefix-hint', !animal.matched && highlightedIds.has(animal.id));
+    }
+  }
+
+  celebrateCard(animalId) {
+    const card = this.cardElements.get(animalId);
+    if (!card) return null;
+    card.dataset.matched = 'true';
+    card.classList.add('is-matched', 'is-just-matched');
+    card.classList.remove('is-prefix-hint');
+
+    setTimeout(() => {
+      card.classList.remove('is-just-matched');
+    }, 900);
+
+    const pos = this.lastPlacements.get(animalId);
+    if (!pos || !this.stageEl) return null;
+    const rect = this.stageEl.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    return {
+      xPct: (pos.centerX / rect.width) * 100,
+      yPct: (pos.centerY / rect.height) * 100
+    };
+  }
+}

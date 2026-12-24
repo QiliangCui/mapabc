@@ -1,0 +1,10 @@
+{
+  "name": "mapabc",
+  "version": "1.0.0",
+  "description": "Map ABC: A storybook English animal map typing game for kids.",
+  "type": "module",
+  "private": true,
+  "scripts": {
+    "test": "node --test tests/*.test.mjs"
+  }
+}

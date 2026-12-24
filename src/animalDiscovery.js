@@ -1,0 +1,372 @@
+import { getBackupAnimalsForRegion, getBackupAnimalsNearBounds } from './animalsData.js';
+import { normalizeGuess, compactGuess } from './typingMatcher.js';
+
+const BLOCKED_NAME_TERMS = new Set([
+  'hybrid',
+  'unknown',
+  'unidentified',
+  'complex',
+  'group',
+  'subspecies',
+  'parasite',
+  'larva'
+]);
+
+export function isSafeHttpsUrl(rawUrl) {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
+    return false;
+  }
+  try {
+    const parsed = new URL(rawUrl.trim());
+    return parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+export function isKidFriendlyName(name) {
+  if (typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  if (trimmed.length < 3 || trimmed.length > 16) return false;
+  if (!/^[A-Za-z]+(?:[ -][A-Za-z]+){0,1}$/.test(trimmed)) return false;
+
+  const words = trimmed.toLowerCase().split(/[ -]+/);
+  return words.every((word) => word.length >= 2 && !BLOCKED_NAME_TERMS.has(word));
+}
+
+function mapIconicTaxonToCategory(iconicTaxon) {
+  switch (String(iconicTaxon || '').toLowerCase()) {
+    case 'aves':
+      return 'bird';
+    case 'reptilia':
+    case 'amphibia':
+      return 'reptile';
+    case 'actinopterygii':
+    case 'mollusca':
+      return 'sea';
+    default:
+      return 'mammal';
+  }
+}
+
+function extractWikiTitle(wikipediaUrl) {
+  if (!isSafeHttpsUrl(wikipediaUrl)) return '';
+  try {
+    const url = new URL(wikipediaUrl);
+    if (!url.hostname.endsWith('wikipedia.org')) return '';
+    const idx = url.pathname.indexOf('/wiki/');
+    if (idx === -1) return '';
+    return url.pathname.slice(idx + 6);
+  } catch {
+    return '';
+  }
+}
+
+export function normalizeInatResponse(payload, habitatAnchors = []) {
+  const results = Array.isArray(payload?.results) ? payload.results : [];
+  const normalized = [];
+  const seen = new Set();
+
+  for (const item of results) {
+    const taxon = item?.taxon;
+    if (!taxon) continue;
+
+    const rawName = String(taxon.preferred_common_name || '').trim();
+    if (!isKidFriendlyName(rawName)) continue;
+
+    const key = compactGuess(rawName);
+    if (!key || seen.has(key)) continue;
+
+    const photoCandidate =
+      taxon.default_photo?.medium_url || taxon.default_photo?.square_url || '';
+    const photoUrl = isSafeHttpsUrl(photoCandidate) ? photoCandidate : '';
+    if (!photoUrl) continue;
+
+    seen.add(key);
+
+    const anchor =
+      habitatAnchors.length > 0
+        ? habitatAnchors[normalized.length % habitatAnchors.length]
+        : { lat: 0, lng: 0 };
+
+    const titleCaseName = rawName
+      .split(/\s+/)
+      .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+      .join(' ');
+
+    normalized.push({
+      id: `inat-${taxon.id || key}`,
+      name: titleCaseName,
+      category: mapIconicTaxonToCategory(taxon.iconic_taxon_name),
+      wikiTitle: extractWikiTitle(taxon.wikipedia_url),
+      photoUrl,
+      lat: anchor.lat,
+      lng: anchor.lng,
+      source: 'inaturalist'
+    });
+  }
+
+  return normalized;
+}
+
+export function normalizeWikiSummary(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const thumb = payload.thumbnail?.source || payload.originalimage?.source || '';
+  const photoUrl = isSafeHttpsUrl(thumb) ? thumb : '';
+  const title = typeof payload.title === 'string' ? payload.title.trim() : '';
+  if (!photoUrl && !title) return null;
+  return { title, photoUrl };
+}
+
+export function normalizeNominatimResult(results) {
+  if (!Array.isArray(results) || results.length === 0) return null;
+  const first = results[0];
+  const lat = Number(first?.lat);
+  const lng = Number(first?.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+
+  let bounds;
+  if (Array.isArray(first?.boundingbox) && first.boundingbox.length === 4) {
+    const south = Number(first.boundingbox[0]);
+    const north = Number(first.boundingbox[1]);
+    const west = Number(first.boundingbox[2]);
+    const east = Number(first.boundingbox[3]);
+    if (
+      Number.isFinite(south) &&
+      Number.isFinite(north) &&
+      Number.isFinite(west) &&
+      Number.isFinite(east)
+    ) {
+      // Ensure minimum readable span for city-scale places.
+      const latPad = Math.max(0, 2.5 - (north - south)) / 2;
+      const lngPad = Math.max(0, 3.5 - (east - west)) / 2;
+      bounds = [
+        [Math.max(-82, south - latPad), Math.max(-175, west - lngPad)],
+        [Math.min(82, north + latPad), Math.min(175, east + lngPad)]
+      ];
+    }
+  }
+  if (!bounds) {
+    bounds = [
+      [Math.max(-82, lat - 4), Math.max(-175, lng - 6)],
+      [Math.min(82, lat + 4), Math.min(175, lng + 6)]
+    ];
+  }
+
+  const displayName = String(first.display_name || first.name || 'Custom Place')
+    .split(',')[0]
+    .trim();
+
+  return {
+    id: `custom-${displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'place'}`,
+    name: displayName || 'Custom Place',
+    badge: 'MAP',
+    color: '#0EA5E9',
+    tagline: 'Custom explorer map',
+    bounds,
+    center: [lat, lng],
+    zoom: 5,
+    isCustom: true
+  };
+}
+
+function shuffleWithRng(list, rng = Math.random) {
+  const arr = [...list];
+  for (let i = arr.length - 1; i > 0; i -= 1) {
+    const j = Math.floor(rng() * (i + 1));
+    [arr[i], arr[j]] = [arr[j], arr[i]];
+  }
+  return arr;
+}
+
+export function selectRoundAnimals({
+  liveAnimals = [],
+  backupAnimals = [],
+  avoidNames = [],
+  count = 10,
+  rng = Math.random
+}) {
+  const avoidSet = new Set(avoidNames.map((n) => compactGuess(n)));
+  const byKey = new Map();
+
+  // Combine backup and live pools, preferring live photos when names match.
+  const combined = [...shuffleWithRng(liveAnimals, rng), ...shuffleWithRng(backupAnimals, rng)];
+  for (const animal of combined) {
+    const key = compactGuess(animal.name);
+    if (!key) continue;
+    const existing = byKey.get(key);
+    if (!existing) {
+      byKey.set(key, { ...animal, matched: false });
+    } else if (!existing.photoUrl && animal.photoUrl) {
+      byKey.set(key, {
+        ...existing,
+        photoUrl: animal.photoUrl,
+        source: animal.source || existing.source
+      });
+    }
+  }
+
+  const allCandidates = Array.from(byKey.values());
+  const freshPool = allCandidates.filter((a) => !avoidSet.has(compactGuess(a.name)));
+  const fallbackPool = allCandidates.filter((a) => avoidSet.has(compactGuess(a.name)));
+
+  const chosen = [];
+  const chosenKeys = new Set();
+  const categories = ['mammal', 'bird', 'sea', 'reptile'];
+
+  const pickFromPool = (pool) => {
+    for (const cat of categories) {
+      for (const item of pool) {
+        if (chosen.length >= count) break;
+        const key = normalizeGuess(item.name);
+        if (item.category === cat && !chosenKeys.has(key)) {
+          const catCount = chosen.filter((c) => c.category === cat).length;
+          if (catCount < 3) {
+            chosen.push(item);
+            chosenKeys.add(key);
+          }
+        }
+      }
+    }
+
+    for (const item of pool) {
+      if (chosen.length >= count) break;
+      const key = normalizeGuess(item.name);
+      if (!chosenKeys.has(key)) {
+        chosen.push(item);
+        chosenKeys.add(key);
+      }
+    }
+  };
+
+  pickFromPool(freshPool);
+  if (chosen.length < count) {
+    pickFromPool(fallbackPool);
+  }
+
+  return chosen.slice(0, count);
+}
+
+async function fetchJsonWithTimeout(url, timeoutMs, fetchImpl = fetch) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetchImpl(url, { signal: controller.signal });
+    if (!response.ok) {
+      return null;
+    }
+    return await response.json();
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function fetchInatSpecies(bounds, options = {}) {
+  const fetchImpl = options.fetchImpl || fetch;
+  const timeoutMs = options.timeoutMs ?? 2400;
+  const habitatAnchors = options.habitatAnchors || [];
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return [];
+  }
+
+  const [[south, west], [north, east]] = bounds;
+  const params = new URLSearchParams({
+    verifiable: 'true',
+    quality_grade: 'research',
+    iconic_taxa: 'Mammalia,Aves,Reptilia,Amphibia',
+    per_page: '36',
+    locale: 'en',
+    swlat: String(south),
+    swlng: String(west),
+    nelat: String(north),
+    nelng: String(east)
+  });
+
+  const url = `https://api.inaturalist.org/v1/observations/species_counts?${params.toString()}`;
+  const json = await fetchJsonWithTimeout(url, timeoutMs, fetchImpl);
+  return normalizeInatResponse(json, habitatAnchors);
+}
+
+export async function fetchWikiSummary(wikiTitle, options = {}) {
+  if (!wikiTitle) return null;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return null;
+  }
+  const fetchImpl = options.fetchImpl || fetch;
+  const timeoutMs = options.timeoutMs ?? 1800;
+  let decoded = wikiTitle;
+  try {
+    decoded = decodeURIComponent(wikiTitle);
+  } catch {
+    decoded = wikiTitle;
+  }
+  const safeTitle = encodeURIComponent(decoded);
+  const url = `https://en.wikipedia.org/api/rest_v1/page/summary/${safeTitle}`;
+  const json = await fetchJsonWithTimeout(url, timeoutMs, fetchImpl);
+  return normalizeWikiSummary(json);
+}
+
+export async function geocodePlace(query, options = {}) {
+  const trimmed = String(query || '').trim();
+  if (!trimmed) return null;
+  const fetchImpl = options.fetchImpl || fetch;
+  const timeoutMs = options.timeoutMs ?? 4000;
+  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
+    trimmed
+  )}`;
+  const json = await fetchJsonWithTimeout(url, timeoutMs, fetchImpl);
+  return normalizeNominatimResult(json);
+}
+
+export async function discoverAnimalsForRegion(region, options = {}) {
+  const avoidNames = options.avoidNames || [];
+  const count = options.count ?? 10;
+  const backupAnimals = region.isCustom
+    ? getBackupAnimalsNearBounds(region.bounds)
+    : getBackupAnimalsForRegion(region.id);
+
+  let liveAnimals = [];
+  if (!options.offlineOnly) {
+    liveAnimals = await fetchInatSpecies(region.bounds, {
+      fetchImpl: options.fetchImpl,
+      timeoutMs: options.inatTimeoutMs ?? 2200,
+      habitatAnchors: backupAnimals
+    });
+  }
+
+  const selected = selectRoundAnimals({
+    liveAnimals,
+    backupAnimals,
+    avoidNames,
+    count,
+    rng: options.rng
+  });
+
+  // Enrich any backup animals that lack a live photo with Wikipedia REST thumbnails in parallel.
+  if (!options.offlineOnly && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    const enrichTasks = selected.map(async (animal) => {
+      if (animal.photoUrl || !animal.wikiTitle) return animal;
+      const summary = await fetchWikiSummary(animal.wikiTitle, {
+        fetchImpl: options.fetchImpl,
+        timeoutMs: options.wikiTimeoutMs ?? 1800
+      });
+      if (summary?.photoUrl) {
+        return { ...animal, photoUrl: summary.photoUrl };
+      }
+      return animal;
+    });
+    const enriched = await Promise.all(enrichTasks);
+    return {
+      animals: enriched,
+      usedLiveApi: liveAnimals.length > 0 || enriched.some((a) => Boolean(a.photoUrl))
+    };
+  }
+
+  return {
+    animals: selected,
+    usedLiveApi: false
+  };
+}
