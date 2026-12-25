@@ -6,14 +6,23 @@ import path from 'node:path';
 import { PRESET_REGIONS, getRegionById, projectLatLngToViewport } from '../src/regions.js';
 import { getBackupAnimalsForRegion } from '../src/animalsData.js';
 import {
+  MAX_ANIMALS,
+  MIN_ANIMALS,
+  computeMaxNonOverlapSlots,
+  computeTargetAnimalCount,
+  getCardDimensionsForCount,
+  hasAnyOverlap,
+  solveCardLayout
+} from '../src/layoutSolver.js';
+import {
   discoverAnimalsForRegion,
+  discoverMoreAnimalsForBounds,
   geocodePlace,
   isKidFriendlyName,
   normalizeInatResponse,
   normalizeNominatimResult,
   normalizeWikiSummary
 } from '../src/animalDiscovery.js';
-import { hasAnyOverlap, solveCardLayout } from '../src/layoutSolver.js';
 import {
   compactGuess,
   findPrefixMatches,
@@ -395,6 +404,76 @@ test('v1.3.1 buildSpellingSteps emits lowercase /a-z/, formatSpelledName preserv
   sound.readSentenceWordByWord(['Bison', 'runs', 'on', 'grass.'], {});
   sound.stopReading();
   assert.deepEqual(outcomes, [true]);
+});
+
+test('v1.4 dynamic target counts, dense card sizing, 20-card zero-overlap solver, and zoom expansion dedup', async () => {
+  assert.equal(MIN_ANIMALS, 10);
+  assert.equal(MAX_ANIMALS, 20);
+
+  for (const region of PRESET_REGIONS) {
+    const desktopTarget = computeTargetAnimalCount({
+      stageWidth: 900,
+      stageHeight: 560,
+      regionBounds: region.bounds,
+      zoomDelta: 0
+    });
+    const tabletTarget = computeTargetAnimalCount({
+      stageWidth: 680,
+      stageHeight: 500,
+      regionBounds: region.bounds,
+      zoomDelta: 0
+    });
+    assert.ok(desktopTarget >= 10 && desktopTarget <= 20, `${region.id} desktop target ${desktopTarget}`);
+    assert.ok(tabletTarget >= 10 && tabletTarget <= 20, `${region.id} tablet target ${tabletTarget}`);
+  }
+
+  const australia = getRegionById('australia');
+  const ausTarget = computeTargetAnimalCount({
+    stageWidth: 900,
+    stageHeight: 560,
+    regionBounds: australia.bounds,
+    zoomDelta: 0
+  });
+  assert.ok(ausTarget > 10 && ausTarget <= 20, `Australia target was ${ausTarget}`);
+  assert.ok(computeMaxNonOverlapSlots(900, 560, getCardDimensionsForCount(900, 20)) >= 20);
+  assert.ok(computeMaxNonOverlapSlots(680, 500, getCardDimensionsForCount(680, 20)) >= 20);
+
+  // 20-card stress test across both desktop and tablet dense card sizes
+  for (const vp of [
+    { width: 900, height: 560, dims: getCardDimensionsForCount(900, 20) },
+    { width: 680, height: 500, dims: getCardDimensionsForCount(680, 20) }
+  ]) {
+    assert.equal(vp.dims.dense, true);
+    const items = Array.from({ length: 20 }, (_, i) => ({
+      id: `stress-${i}`,
+      anchorX: vp.width / 2 + (i % 5) * 3,
+      anchorY: vp.height / 2 + Math.floor(i / 5) * 3,
+      width: vp.dims.width,
+      height: vp.dims.height
+    }));
+    const placed = solveCardLayout(items, { width: vp.width, height: vp.height, padding: 12 }, { gap: 10 });
+    assert.equal(placed.length, 20);
+    assert.equal(hasAnyOverlap(placed, 0), false);
+  }
+
+  let seenPerPage = null;
+  const mockInat = async (url) => {
+    if (url.includes('per_page=60')) seenPerPage = 60;
+    return { ok: false, async json() { return null; } };
+  };
+  const initial = await discoverAnimalsForRegion(australia, { offlineOnly: true, count: 14 });
+  const expanded = await discoverMoreAnimalsForBounds([[-36, 122], [-18, 146]], {
+    existingAnimals: initial.animals,
+    region: australia,
+    count: 5,
+    fetchImpl: mockInat
+  });
+  assert.equal(seenPerPage, 60);
+  assert.equal(expanded.length, 5);
+  const initialSet = new Set(initial.animals.map((a) => compactGuess(a.name)));
+  for (const item of expanded) {
+    assert.equal(initialSet.has(compactGuess(item.name)), false);
+  }
 });
 
 test('static hygiene: relative paths, no XSS sinks, and no forbidden headers', () => {

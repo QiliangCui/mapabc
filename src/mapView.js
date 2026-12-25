@@ -1,8 +1,8 @@
 import { WORLD_LAND_POLYGONS, projectLatLngToViewport } from './regions.js';
-import { solveCardLayout } from './layoutSolver.js';
+import { getCardDimensionsForCount, solveCardLayout } from './layoutSolver.js';
 import { createAnimalStickerDataUri } from './stickers.js';
 import { isSafeHttpsUrl } from './animalDiscovery.js';
-import { formatAnimalLabel } from './typingMatcher.js';
+import { compactGuess, formatAnimalLabel } from './typingMatcher.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
@@ -36,6 +36,7 @@ export class MapView {
     this.cardsLayerEl = elements.cardsLayerEl;
     this.onCardClick = handlers.onCardClick || (() => {});
     this.onTileStatusChange = handlers.onTileStatusChange || (() => {});
+    this.onViewChange = handlers.onViewChange || (() => {});
 
     this.leafletMap = null;
     this.tileLayer = null;
@@ -52,6 +53,9 @@ export class MapView {
     this.cardElements = new Map();
     this.lastPlacements = new Map();
     this.tileFallbackTimer = null;
+    this.baseZoom = null;
+    this._suppressViewEvents = false;
+    this._viewChangeTimer = null;
 
     this._initMap();
   }
@@ -91,6 +95,7 @@ export class MapView {
 
       this.leafletMap.on('zoomend moveend', () => {
         this.relayout();
+        this._scheduleViewChange();
       });
 
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -100,6 +105,51 @@ export class MapView {
       this.leafletMap = null;
       this._activateFallbackMap();
     }
+  }
+
+  _scheduleViewChange() {
+    if (this._suppressViewEvents) return;
+    if (this._viewChangeTimer) {
+      clearTimeout(this._viewChangeTimer);
+    }
+    this._viewChangeTimer = setTimeout(() => {
+      this._viewChangeTimer = null;
+      this._emitViewChange();
+    }, 280);
+  }
+
+  _emitViewChange() {
+    if (!this.stageEl) return;
+    const rect = this.stageEl.getBoundingClientRect();
+    const stageWidth = Math.max(320, Math.round(rect.width || 800));
+    const stageHeight = Math.max(300, Math.round(rect.height || 560));
+
+    let zoomDelta = 0;
+    let visibleBounds = this.currentRegion?.bounds || [
+      [-60, -160],
+      [70, 160]
+    ];
+
+    if (this.leafletMap) {
+      const currentZoom = this.leafletMap.getZoom();
+      if (Number.isFinite(this.baseZoom) && Number.isFinite(currentZoom)) {
+        zoomDelta = currentZoom - this.baseZoom;
+      }
+      const b = this.leafletMap.getBounds();
+      if (b) {
+        visibleBounds = [
+          [b.getSouth(), b.getWest()],
+          [b.getNorth(), b.getEast()]
+        ];
+      }
+    }
+
+    this.onViewChange({
+      zoomDelta,
+      visibleBounds,
+      stageWidth,
+      stageHeight
+    });
   }
 
   _attachTileLayer(providerId) {
@@ -236,12 +286,23 @@ export class MapView {
     this.providerChain = this._buildProviderChain(this.mapStyle);
     this.providerIndex = 0;
 
+    if (this._viewChangeTimer) {
+      clearTimeout(this._viewChangeTimer);
+      this._viewChangeTimer = null;
+    }
+
     if (this.leafletMap) {
-      this.leafletMap.invalidateSize({ animate: false });
-      this.leafletMap.fitBounds(region.bounds, {
-        padding: [28, 28],
-        animate: false
-      });
+      this._suppressViewEvents = true;
+      try {
+        this.leafletMap.invalidateSize({ animate: false });
+        this.leafletMap.fitBounds(region.bounds, {
+          padding: [28, 28],
+          animate: false
+        });
+        this.baseZoom = this.leafletMap.getZoom();
+      } finally {
+        this._suppressViewEvents = false;
+      }
       this._renderBoundaryOverlay(region);
       if (typeof navigator === 'undefined' || navigator.onLine !== false) {
         this._attachTileLayer(this.providerChain[0]);
@@ -269,12 +330,22 @@ export class MapView {
   }
 
   resetView() {
+    if (this._viewChangeTimer) {
+      clearTimeout(this._viewChangeTimer);
+      this._viewChangeTimer = null;
+    }
     if (this.leafletMap && this.currentRegion) {
-      this.leafletMap.invalidateSize({ animate: false });
-      this.leafletMap.fitBounds(this.currentRegion.bounds, {
-        padding: [28, 28],
-        animate: false
-      });
+      this._suppressViewEvents = true;
+      try {
+        this.leafletMap.invalidateSize({ animate: false });
+        this.leafletMap.fitBounds(this.currentRegion.bounds, {
+          padding: [28, 28],
+          animate: false
+        });
+        this.baseZoom = this.leafletMap.getZoom();
+      } finally {
+        this._suppressViewEvents = false;
+      }
     }
     this.relayout();
   }
@@ -374,120 +445,149 @@ export class MapView {
 
   _getCardDimensions() {
     const stageWidth = this.stageEl?.getBoundingClientRect().width || 800;
-    if (stageWidth < 740) {
-      return { width: 94, height: 102 };
+    return getCardDimensionsForCount(stageWidth, this.currentAnimals.length);
+  }
+
+  _createCardElement(animal) {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'animal-card';
+    card.dataset.animalId = animal.id;
+    card.dataset.matched = animal.matched ? 'true' : 'false';
+    card.setAttribute('aria-label', animal.name);
+    if (animal.matched) {
+      card.classList.add('is-matched');
     }
-    return { width: 108, height: 114 };
+
+    const photoWrap = document.createElement('div');
+    photoWrap.className = 'card-photo-wrap';
+
+    const img = document.createElement('img');
+    img.className = 'card-photo';
+    img.alt = animal.name;
+    img.loading = 'eager';
+    img.referrerPolicy = 'no-referrer';
+    img.setAttribute('referrerpolicy', 'no-referrer');
+
+    const stickerUri = createAnimalStickerDataUri(animal);
+    let loadTimer = null;
+    let retriedWithoutCors = false;
+    const applyStickerFallback = () => {
+      if (loadTimer) {
+        clearTimeout(loadTimer);
+        loadTimer = null;
+      }
+      if (img.dataset.fallbackApplied === '1') return;
+      img.dataset.fallbackApplied = '1';
+      img.removeAttribute('crossorigin');
+      img.crossOrigin = null;
+      img.src = stickerUri;
+      card.classList.add('is-sticker-photo');
+    };
+
+    img.addEventListener('load', () => {
+      if (loadTimer) {
+        clearTimeout(loadTimer);
+        loadTimer = null;
+      }
+    });
+    img.addEventListener('error', () => {
+      if (
+        !retriedWithoutCors &&
+        img.dataset.fallbackApplied !== '1' &&
+        isSafeHttpsUrl(animal.photoUrl)
+      ) {
+        retriedWithoutCors = true;
+        img.removeAttribute('crossorigin');
+        img.crossOrigin = null;
+        img.src = animal.photoUrl;
+        return;
+      }
+      applyStickerFallback();
+    });
+
+    if (isSafeHttpsUrl(animal.photoUrl)) {
+      img.crossOrigin = 'anonymous';
+      img.src = animal.photoUrl;
+      loadTimer = setTimeout(() => {
+        if (!img.complete || img.naturalWidth === 0) {
+          applyStickerFallback();
+        }
+      }, 5000);
+    } else {
+      applyStickerFallback();
+    }
+
+    const badge = document.createElement('span');
+    badge.className = 'card-badge';
+    badge.setAttribute('aria-hidden', 'true');
+    badge.textContent = '★';
+
+    photoWrap.appendChild(img);
+    photoWrap.appendChild(badge);
+
+    const label = document.createElement('span');
+    label.className = 'card-label';
+    label.textContent = formatAnimalLabel(animal.name, this.displayCase);
+
+    card.appendChild(photoWrap);
+    card.appendChild(label);
+
+    card.addEventListener('click', () => {
+      card.classList.remove('is-nudged-bounce');
+      void card.offsetWidth;
+      card.classList.add('is-nudged-bounce');
+      this.onCardClick(animal);
+    });
+
+    return card;
   }
 
   renderAnimals(animals) {
-    this.currentAnimals = animals;
+    this.currentAnimals = [...animals];
     this.cardElements.clear();
     this.cardsLayerEl.replaceChildren();
 
-    const { width: cardW, height: cardH } = this._getCardDimensions();
-    this.stageEl.style.setProperty('--card-w', `${cardW}px`);
-    this.stageEl.style.setProperty('--card-h', `${cardH}px`);
+    const dims = this._getCardDimensions();
+    this.stageEl.style.setProperty('--card-w', `${dims.width}px`);
+    this.stageEl.style.setProperty('--card-h', `${dims.height}px`);
+    this.stageEl.classList.toggle('is-dense', dims.dense);
 
     const fragment = document.createDocumentFragment();
-    for (const animal of animals) {
-      const card = document.createElement('button');
-      card.type = 'button';
-      card.className = 'animal-card';
-      card.dataset.animalId = animal.id;
-      card.dataset.matched = animal.matched ? 'true' : 'false';
-      card.setAttribute('aria-label', animal.name);
-      if (animal.matched) {
-        card.classList.add('is-matched');
-      }
-
-      const photoWrap = document.createElement('div');
-      photoWrap.className = 'card-photo-wrap';
-
-      const img = document.createElement('img');
-      img.className = 'card-photo';
-      img.alt = animal.name;
-      img.loading = 'eager';
-      img.referrerPolicy = 'no-referrer';
-      img.setAttribute('referrerpolicy', 'no-referrer');
-
-      const stickerUri = createAnimalStickerDataUri(animal);
-      let loadTimer = null;
-      let retriedWithoutCors = false;
-      const applyStickerFallback = () => {
-        if (loadTimer) {
-          clearTimeout(loadTimer);
-          loadTimer = null;
-        }
-        if (img.dataset.fallbackApplied === '1') return;
-        img.dataset.fallbackApplied = '1';
-        img.removeAttribute('crossorigin');
-        img.crossOrigin = null;
-        img.src = stickerUri;
-        card.classList.add('is-sticker-photo');
-      };
-
-      img.addEventListener('load', () => {
-        if (loadTimer) {
-          clearTimeout(loadTimer);
-          loadTimer = null;
-        }
-      });
-      img.addEventListener('error', () => {
-        if (
-          !retriedWithoutCors &&
-          img.dataset.fallbackApplied !== '1' &&
-          isSafeHttpsUrl(animal.photoUrl)
-        ) {
-          retriedWithoutCors = true;
-          img.removeAttribute('crossorigin');
-          img.crossOrigin = null;
-          img.src = animal.photoUrl;
-          return;
-        }
-        applyStickerFallback();
-      });
-
-      if (isSafeHttpsUrl(animal.photoUrl)) {
-        img.crossOrigin = 'anonymous';
-        img.src = animal.photoUrl;
-        loadTimer = setTimeout(() => {
-          if (!img.complete || img.naturalWidth === 0) {
-            applyStickerFallback();
-          }
-        }, 5000);
-      } else {
-        applyStickerFallback();
-      }
-
-      const badge = document.createElement('span');
-      badge.className = 'card-badge';
-      badge.setAttribute('aria-hidden', 'true');
-      badge.textContent = '★';
-
-      photoWrap.appendChild(img);
-      photoWrap.appendChild(badge);
-
-      const label = document.createElement('span');
-      label.className = 'card-label';
-      label.textContent = formatAnimalLabel(animal.name, this.displayCase);
-
-      card.appendChild(photoWrap);
-      card.appendChild(label);
-
-      card.addEventListener('click', () => {
-        card.classList.remove('is-nudged-bounce');
-        void card.offsetWidth;
-        card.classList.add('is-nudged-bounce');
-        this.onCardClick(animal);
-      });
-
+    for (const animal of this.currentAnimals) {
+      const card = this._createCardElement(animal);
       this.cardElements.set(animal.id, card);
       fragment.appendChild(card);
     }
 
     this.cardsLayerEl.appendChild(fragment);
     this.relayout();
+  }
+
+  appendAnimals(newAnimals) {
+    if (!Array.isArray(newAnimals) || newAnimals.length === 0) return [];
+    const existingKeys = new Set(this.currentAnimals.map((a) => compactGuess(a.name)));
+    const added = [];
+    const fragment = document.createDocumentFragment();
+
+    for (const animal of newAnimals) {
+      const key = compactGuess(animal.name);
+      if (!key || existingKeys.has(key) || this.cardElements.has(animal.id)) {
+        continue;
+      }
+      existingKeys.add(key);
+      const card = this._createCardElement(animal);
+      this.cardElements.set(animal.id, card);
+      fragment.appendChild(card);
+      this.currentAnimals.push(animal);
+      added.push(animal);
+    }
+
+    if (added.length > 0) {
+      this.cardsLayerEl.appendChild(fragment);
+      this.relayout();
+    }
+    return added;
   }
 
   relayout() {
@@ -504,10 +604,11 @@ export class MapView {
     const rect = this.stageEl.getBoundingClientRect();
     const stageWidth = Math.max(320, Math.round(rect.width || 800));
     const stageHeight = Math.max(300, Math.round(rect.height || 560));
-    const { width: cardW, height: cardH } = this._getCardDimensions();
+    const dims = this._getCardDimensions();
 
-    this.stageEl.style.setProperty('--card-w', `${cardW}px`);
-    this.stageEl.style.setProperty('--card-h', `${cardH}px`);
+    this.stageEl.style.setProperty('--card-w', `${dims.width}px`);
+    this.stageEl.style.setProperty('--card-h', `${dims.height}px`);
+    this.stageEl.classList.toggle('is-dense', dims.dense);
 
     const items = this.currentAnimals.map((animal) => {
       const pt = this._projectPoint(animal.lat, animal.lng);
@@ -515,8 +616,8 @@ export class MapView {
         id: animal.id,
         anchorX: pt.x,
         anchorY: pt.y,
-        width: cardW,
-        height: cardH
+        width: dims.width,
+        height: dims.height
       };
     });
 

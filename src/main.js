@@ -1,6 +1,16 @@
 import { PRESET_REGIONS, getRegionById } from './regions.js';
-import { discoverAnimalsForRegion, geocodePlace } from './animalDiscovery.js';
 import {
+  discoverAnimalsForRegion,
+  discoverMoreAnimalsForBounds,
+  geocodePlace
+} from './animalDiscovery.js';
+import {
+  MAX_ANIMALS,
+  MIN_ANIMALS,
+  computeTargetAnimalCount
+} from './layoutSolver.js';
+import {
+  compactGuess,
   findPrefixMatches,
   formatAnimalLabel,
   matchAnimalGuess
@@ -47,6 +57,8 @@ const elements = {
   placeSearchStatus: document.getElementById('place-search-status'),
   presetRegionsGrid: document.getElementById('preset-regions-grid'),
   completionModal: document.getElementById('completion-modal'),
+  celebrateStars: document.getElementById('celebrate-stars'),
+  completionHeading: document.getElementById('completion-heading'),
   completionSubtitle: document.getElementById('completion-subtitle'),
   btnNewAnimals: document.getElementById('btn-new-animals'),
   btnPlayAgain: document.getElementById('btn-play-again'),
@@ -60,6 +72,7 @@ const state = {
   animals: [],
   displayCase: 'upper',
   roundToken: 0,
+  zoomToken: 0,
   isOfflineMap: false,
   mapStyle: 'street',
   readingWords: [],
@@ -90,6 +103,9 @@ const mapView = new MapView(
     onTileStatusChange(isOffline) {
       state.isOfflineMap = isOffline;
       updateMapStatusPill();
+    },
+    onViewChange(viewInfo) {
+      handleMapViewChange(viewInfo);
     }
   }
 );
@@ -310,10 +326,11 @@ function updateMapStatusPill() {
 }
 
 function renderProgress() {
-  const total = state.animals.length || 10;
+  const total = state.animals.length || MIN_ANIMALS;
   const matched = state.animals.filter((a) => a.matched).length;
   elements.progressCount.textContent = `${matched} / ${total}`;
 
+  elements.starBar.classList.toggle('is-many', total > MIN_ANIMALS);
   elements.starBar.replaceChildren();
   for (let i = 0; i < total; i += 1) {
     const star = document.createElement('span');
@@ -391,6 +408,13 @@ function closeMapPicker() {
 }
 
 function openCompletionModal() {
+  const total = state.animals.length || MIN_ANIMALS;
+  if (elements.celebrateStars) {
+    elements.celebrateStars.textContent = '★'.repeat(total);
+  }
+  if (elements.completionHeading) {
+    elements.completionHeading.textContent = `Amazing! You Found All ${total}!`;
+  }
   elements.completionSubtitle.textContent = `Great typing on ${state.region.name}!`;
   elements.completionModal.hidden = false;
   launchConfetti(elements.confettiLayerEl, { count: 42, originX: 50, originY: 45 });
@@ -401,8 +425,68 @@ function closeCompletionModal() {
   elements.completionModal.hidden = true;
 }
 
+async function handleMapViewChange({ zoomDelta, visibleBounds, stageWidth, stageHeight }) {
+  if (zoomDelta <= 0 || state.animals.length === 0 || state.animals.length >= MAX_ANIMALS) {
+    return;
+  }
+  if (!elements.completionModal.hidden) return;
+
+  const desiredCount = computeTargetAnimalCount({
+    stageWidth,
+    stageHeight,
+    regionBounds: visibleBounds,
+    zoomDelta
+  });
+  const needed = Math.min(MAX_ANIMALS, desiredCount) - state.animals.length;
+  if (needed <= 0) return;
+
+  const roundAtStart = state.roundToken;
+  const zoomAtStart = ++state.zoomToken;
+
+  const more = await discoverMoreAnimalsForBounds(visibleBounds, {
+    existingAnimals: state.animals,
+    region: state.region,
+    count: needed
+  });
+
+  if (
+    roundAtStart !== state.roundToken ||
+    zoomAtStart !== state.zoomToken ||
+    !elements.completionModal.hidden
+  ) {
+    return;
+  }
+
+  const existingKeys = new Set(state.animals.map((a) => compactGuess(a.name)));
+  const remainingRoom = Math.max(0, MAX_ANIMALS - state.animals.length);
+  const toAdd = [];
+  for (const animal of more) {
+    if (toAdd.length >= remainingRoom) break;
+    const key = compactGuess(animal.name);
+    if (!key || existingKeys.has(key)) continue;
+    existingKeys.add(key);
+    toAdd.push({ ...animal, matched: false });
+  }
+
+  if (toAdd.length === 0) return;
+
+  state.animals.push(...toAdd);
+  const appended = mapView.appendAnimals(toAdd);
+  if (appended.length > 0) {
+    renderProgress();
+    updateMapStatusPill();
+    if (!elements.animalInput.value.trim() && !state.spellingAnimal) {
+      setHint(
+        `Zoomed in! ${appended.length} more animal${appended.length > 1 ? 's' : ''} appeared (${state.animals.length} total)!`,
+        'is-match-preview'
+      );
+    }
+  }
+}
+
 async function loadRegion(region, options = {}) {
   const token = ++state.roundToken;
+  state.zoomToken += 1;
   state.region = region;
   closeCompletionModal();
   clearReadingSentence();
@@ -416,8 +500,19 @@ async function loadRegion(region, options = {}) {
 
   mapView.setRegion(region);
 
+  const stageRect = elements.mapStage?.getBoundingClientRect();
+  const targetCount = computeTargetAnimalCount({
+    stageWidth: stageRect?.width || 900,
+    stageHeight: stageRect?.height || 560,
+    regionBounds: region.bounds,
+    zoomDelta: 0
+  });
+
   const avoidNames = options.avoidNames || [];
-  const result = await discoverAnimalsForRegion(region, { avoidNames, count: 10 });
+  const result = await discoverAnimalsForRegion(region, {
+    avoidNames,
+    count: targetCount
+  });
   if (token !== state.roundToken) return;
 
   state.animals = result.animals.map((animal) => ({ ...animal, matched: false }));
@@ -430,6 +525,7 @@ async function loadRegion(region, options = {}) {
 }
 
 function resetCurrentRound() {
+  state.zoomToken += 1;
   closeCompletionModal();
   clearReadingSentence();
   state.animals = state.animals.map((animal) => ({ ...animal, matched: false }));
@@ -461,7 +557,7 @@ function handleAnimalMatch(matchedAnimal) {
   const doneCount = state.animals.filter((a) => a.matched).length;
 
   if (doneCount >= state.animals.length) {
-    setHint(`Yay! You found ${label} — all 10 stars!`, 'is-positive');
+    setHint(`Yay! You found ${label} — all ${state.animals.length} stars!`, 'is-positive');
     openCompletionModal();
   } else {
     setHint(

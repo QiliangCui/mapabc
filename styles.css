@@ -174,6 +174,12 @@ body {
   box-shadow: 0 2px 6px rgba(245, 158, 11, 0.28);
 }
 
+.star-bar.is-many .star-pip {
+  height: 22px;
+  font-size: 13px;
+  border-radius: 7px;
+}
+
 .typing-card {
   background: #fffdf7;
 }
@@ -792,6 +798,22 @@ body {
   flex-shrink: 0;
 }
 
+.map-stage.is-dense .animal-card {
+  padding: 5px 5px 4px;
+  border-radius: 14px;
+  gap: 3px;
+}
+
+.map-stage.is-dense .card-photo-wrap {
+  height: 60px;
+  border-radius: 9px;
+}
+
+.map-stage.is-dense .card-label {
+  font-size: 10.5px;
+  line-height: 1.08;
+}
+
 .card-photo {
   width: 100%;
   height: 100%;
@@ -1011,10 +1033,13 @@ body {
 }
 
 .celebrate-stars {
-  font-size: 26px;
+  font-size: 24px;
   letter-spacing: 3px;
   color: #f59e0b;
-  margin-bottom: 10px;
+  max-width: 310px;
+  margin: 0 auto 10px;
+  line-height: 1.25;
+  overflow-wrap: anywhere;
 }
 
 .celebrate-actions {
@@ -1168,6 +1193,14 @@ body {
 
   .card-label {
     font-size: 10.5px;
+  }
+
+  .map-stage.is-dense .card-photo-wrap {
+    height: 50px;
+  }
+
+  .map-stage.is-dense .card-label {
+    font-size: 9.8px;
   }
 }
 

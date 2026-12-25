@@ -1,3 +1,80 @@
+export const MIN_ANIMALS = 10;
+export const MAX_ANIMALS = 20;
+
+export function getCardDimensionsForCount(stageWidth, count = MIN_ANIMALS) {
+  const width = Number(stageWidth) || 800;
+  const dense = Number(count) > 12;
+
+  if (width < 740) {
+    return dense
+      ? { width: 84, height: 92, dense: true }
+      : { width: 94, height: 102, dense: false };
+  }
+
+  return dense
+    ? { width: 96, height: 104, dense: true }
+    : { width: 108, height: 114, dense: false };
+}
+
+export function computeMaxNonOverlapSlots(
+  stageWidth,
+  stageHeight,
+  cardDims = { width: 96, height: 104 },
+  padding = 12,
+  gap = 10
+) {
+  const usableW = Math.max(0, (Number(stageWidth) || 0) - padding * 2);
+  const usableH = Math.max(0, (Number(stageHeight) || 0) - padding * 2);
+  const cardW = Math.max(40, Number(cardDims?.width) || 96);
+  const cardH = Math.max(40, Number(cardDims?.height) || 104);
+
+  const cols = Math.floor((usableW + gap) / (cardW + gap));
+  const rows = Math.floor((usableH + gap) / (cardH + gap));
+  return Math.max(0, cols * rows);
+}
+
+export function computeTargetAnimalCount({
+  stageWidth = 900,
+  stageHeight = 560,
+  regionBounds,
+  zoomDelta = 0
+} = {}) {
+  let geoArea = 1000;
+  if (Array.isArray(regionBounds) && regionBounds.length === 2) {
+    const [[south, west], [north, east]] = regionBounds;
+    const latSpan = Math.max(0.1, Math.abs(Number(north) - Number(south)));
+    const lngSpan = Math.max(0.1, Math.abs(Number(east) - Number(west)));
+    geoArea = latSpan * lngSpan;
+  }
+
+  let baseCount = 10;
+  if (geoArea >= 3000) {
+    baseCount = 16;
+  } else if (geoArea >= 1800) {
+    baseCount = 15;
+  } else if (geoArea >= 1000) {
+    baseCount = 14;
+  } else if (geoArea >= 450) {
+    baseCount = 12;
+  } else if (geoArea >= 160) {
+    baseCount = 11;
+  }
+
+  if (Number(stageWidth) < 740 && zoomDelta <= 0 && baseCount > 12) {
+    baseCount -= 1;
+  }
+
+  const zoomBonus = zoomDelta > 0 ? Math.round(Number(zoomDelta) * 3) : 0;
+  const rawTarget = Math.min(MAX_ANIMALS, Math.max(MIN_ANIMALS, baseCount + zoomBonus));
+
+  const cardDims = getCardDimensionsForCount(stageWidth, rawTarget);
+  const maxSlots = computeMaxNonOverlapSlots(stageWidth, stageHeight, cardDims, 12, 10);
+  if (maxSlots <= 0) {
+    return MIN_ANIMALS;
+  }
+  return Math.min(MAX_ANIMALS, Math.min(rawTarget, Math.max(1, maxSlots)));
+}
+
 export function hasAnyOverlap(cards, minGap = 0) {
   for (let i = 0; i < cards.length; i += 1) {
     const a = cards[i];
@@ -51,7 +128,6 @@ function gridFallbackPlacement(nodes, containerWidth, containerHeight, padding, 
     }
   }
 
-  // Fallback tighter packing if viewport is unusually small.
   if (slots.length < nodes.length) {
     const tightCols = Math.max(1, Math.ceil(Math.sqrt(nodes.length * (usableW / usableH))));
     const tightRows = Math.max(1, Math.ceil(nodes.length / tightCols));
@@ -69,7 +145,6 @@ function gridFallbackPlacement(nodes, containerWidth, containerHeight, padding, 
     }
   }
 
-  // Sort nodes by distance from center outward or deterministic order and pick closest free slot.
   const ordered = [...nodes].sort((a, b) => a.index - b.index);
   for (const node of ordered) {
     let bestSlot = null;
