@@ -7,6 +7,7 @@ import { PRESET_REGIONS, projectLatLngToViewport } from '../src/regions.js';
 import { REGION_ANIMALS, getBackupAnimalsForRegion, getBackupAnimalsNearBounds } from '../src/animalsData.js';
 import {
   discoverAnimalsForRegion,
+  discoverMoreAnimalsForBounds,
   isKidFriendlyName,
   isSafeHttpsUrl,
   normalizeInatResponse,
@@ -14,7 +15,15 @@ import {
   normalizeWikiSummary,
   selectRoundAnimals
 } from '../src/animalDiscovery.js';
-import { hasAnyOverlap, solveCardLayout } from '../src/layoutSolver.js';
+import {
+  MAX_ANIMALS,
+  MIN_ANIMALS,
+  computeMaxNonOverlapSlots,
+  computeTargetAnimalCount,
+  getCardDimensionsForCount,
+  hasAnyOverlap,
+  solveCardLayout
+} from '../src/layoutSolver.js';
 import {
   findPrefixMatches,
   formatAnimalLabel,
@@ -424,4 +433,85 @@ test('v1.3.1 buildSpellingSteps emits lowercase TTS letters, formatSpelledName, 
   sound.speakWordWithSpelling('Lion', {});
   sound.stopReading();
   assert.deepEqual(firstOutcome, [true]);
+});
+
+test('v1.4 dynamic animal count (10..20), dense card sizing, and 20-card zero-overlap solver', () => {
+  assert.equal(MIN_ANIMALS, 10);
+  assert.equal(MAX_ANIMALS, 20);
+
+  assert.deepEqual(getCardDimensionsForCount(900, 10), { width: 108, height: 114, dense: false });
+  assert.deepEqual(getCardDimensionsForCount(900, 14), { width: 96, height: 104, dense: true });
+  assert.deepEqual(getCardDimensionsForCount(680, 10), { width: 94, height: 102, dense: false });
+  assert.deepEqual(getCardDimensionsForCount(680, 16), { width: 84, height: 92, dense: true });
+
+  const desktopSlots = computeMaxNonOverlapSlots(900, 560, getCardDimensionsForCount(900, 20));
+  const tabletSlots = computeMaxNonOverlapSlots(680, 500, getCardDimensionsForCount(680, 20));
+  assert.ok(desktopSlots >= 20, `Expected >= 20 desktop slots, got ${desktopSlots}`);
+  assert.ok(tabletSlots >= 20, `Expected >= 20 tablet slots, got ${tabletSlots}`);
+
+  const australia = PRESET_REGIONS.find((r) => r.id === 'australia');
+  const florida = PRESET_REGIONS.find((r) => r.id === 'florida');
+
+  const ausCount = computeTargetAnimalCount({
+    stageWidth: 900,
+    stageHeight: 560,
+    regionBounds: australia.bounds,
+    zoomDelta: 0
+  });
+  assert.ok(ausCount > 10 && ausCount <= 20, `Expected Australia > 10 & <= 20, got ${ausCount}`);
+
+  const ausZoomed = computeTargetAnimalCount({
+    stageWidth: 900,
+    stageHeight: 560,
+    regionBounds: australia.bounds,
+    zoomDelta: 2
+  });
+  assert.ok(ausZoomed > ausCount && ausZoomed <= 20);
+
+  const flCount = computeTargetAnimalCount({
+    stageWidth: 900,
+    stageHeight: 560,
+    regionBounds: florida.bounds,
+    zoomDelta: 0
+  });
+  assert.equal(flCount, 10);
+
+  for (const vp of [
+    { width: 900, height: 560, dims: getCardDimensionsForCount(900, 20) },
+    { width: 680, height: 500, dims: getCardDimensionsForCount(680, 20) }
+  ]) {
+    const items = Array.from({ length: 20 }, (_, i) => ({
+      id: `dense-${i}`,
+      anchorX: vp.width / 2 + (i % 4) * 5,
+      anchorY: vp.height / 2 + Math.floor(i / 4) * 5,
+      width: vp.dims.width,
+      height: vp.dims.height
+    }));
+    const placed = solveCardLayout(items, { width: vp.width, height: vp.height, padding: 12 }, { gap: 10 });
+    assert.equal(placed.length, 20);
+    assert.equal(hasAnyOverlap(placed, 0), false, `20-card overlap at ${vp.width}x${vp.height}`);
+  }
+});
+
+test('v1.4 discoverMoreAnimalsForBounds deduplicates against existing animals and respects count', async () => {
+  const australia = PRESET_REGIONS.find((r) => r.id === 'australia');
+  const initial = await discoverAnimalsForRegion(australia, { offlineOnly: true, count: 14 });
+  assert.equal(initial.animals.length, 14);
+
+  const zoomedBounds = [
+    [-38, 125],
+    [-18, 148]
+  ];
+  const more = await discoverMoreAnimalsForBounds(zoomedBounds, {
+    existingAnimals: initial.animals,
+    region: australia,
+    count: 4,
+    offlineOnly: true
+  });
+
+  assert.equal(more.length, 4);
+  const existingNames = new Set(initial.animals.map((a) => a.name.toLowerCase()));
+  for (const added of more) {
+    assert.equal(existingNames.has(added.name.toLowerCase()), false);
+  }
 });

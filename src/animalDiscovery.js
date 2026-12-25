@@ -221,6 +221,7 @@ export function selectRoundAnimals({
   const chosen = [];
   const chosenKeys = new Set();
   const categories = ['mammal', 'bird', 'sea', 'reptile'];
+  const catCap = Math.max(3, Math.ceil(count * 0.35));
 
   const pickFromPool = (pool) => {
     for (const cat of categories) {
@@ -229,7 +230,7 @@ export function selectRoundAnimals({
         const key = normalizeGuess(item.name);
         if (item.category === cat && !chosenKeys.has(key)) {
           const catCount = chosen.filter((c) => c.category === cat).length;
-          if (catCount < 3) {
+          if (catCount < catCap) {
             chosen.push(item);
             chosenKeys.add(key);
           }
@@ -281,11 +282,12 @@ export async function fetchInatSpecies(bounds, options = {}) {
   }
 
   const [[south, west], [north, east]] = bounds;
+  const perPage = Number(options.perPage) || 60;
   const params = new URLSearchParams({
     verifiable: 'true',
     quality_grade: 'research',
     iconic_taxa: 'Mammalia,Aves,Reptilia,Amphibia',
-    per_page: '36',
+    per_page: String(perPage),
     locale: 'en',
     swlat: String(south),
     swlng: String(west),
@@ -377,4 +379,61 @@ export async function discoverAnimalsForRegion(region, options = {}) {
     animals: selected,
     usedLiveApi: false
   };
+}
+
+export async function discoverMoreAnimalsForBounds(bounds, options = {}) {
+  const existingAnimals = Array.isArray(options.existingAnimals) ? options.existingAnimals : [];
+  const count = Math.max(0, Number(options.count) || 0);
+  if (count === 0 || !Array.isArray(bounds) || bounds.length !== 2) {
+    return [];
+  }
+
+  const existingKeys = new Set(existingAnimals.map((a) => compactGuess(a.name)));
+  const nearBackup = getBackupAnimalsNearBounds(bounds);
+  const regionBackup =
+    options.region && !options.region.isCustom
+      ? getBackupAnimalsForRegion(options.region.id)
+      : [];
+
+  const backupMap = new Map();
+  for (const animal of [...nearBackup, ...regionBackup]) {
+    const key = compactGuess(animal.name);
+    if (!key || existingKeys.has(key) || backupMap.has(key)) continue;
+    backupMap.set(key, animal);
+  }
+  const unusedBackup = Array.from(backupMap.values());
+
+  let unusedLive = [];
+  if (!options.offlineOnly) {
+    const live = await fetchInatSpecies(bounds, {
+      fetchImpl: options.fetchImpl,
+      timeoutMs: options.inatTimeoutMs ?? 2200,
+      perPage: 60,
+      habitatAnchors: unusedBackup.length > 0 ? unusedBackup : nearBackup
+    });
+    unusedLive = live.filter((a) => !existingKeys.has(compactGuess(a.name)));
+  }
+
+  const selected = selectRoundAnimals({
+    liveAnimals: unusedLive,
+    backupAnimals: unusedBackup,
+    avoidNames: existingAnimals.map((a) => a.name),
+    count,
+    rng: options.rng
+  }).filter((a) => !existingKeys.has(compactGuess(a.name)));
+
+  if (!options.offlineOnly && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    return Promise.all(
+      selected.map(async (animal) => {
+        if (animal.photoUrl || !animal.wikiTitle) return animal;
+        const summary = await fetchWikiSummary(animal.wikiTitle, {
+          fetchImpl: options.fetchImpl,
+          timeoutMs: options.wikiTimeoutMs ?? 1800
+        });
+        return summary?.photoUrl ? { ...animal, photoUrl: summary.photoUrl } : animal;
+      })
+    );
+  }
+
+  return selected;
 }
