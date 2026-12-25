@@ -22,9 +22,18 @@ import {
   normalizeGuess
 } from '../src/typingMatcher.js';
 import { createAnimalStickerDataUri } from '../src/stickers.js';
+import { MAP_TILE_PROVIDERS } from '../src/mapView.js';
+import { SoundController } from '../src/audio.js';
+import {
+  ANIMAL_SENTENCES,
+  getReadingSentence,
+  splitSentenceWords
+} from '../src/readingSentences.js';
 
 const EXPECTED_REGIONS = [
   'United States',
+  'Florida',
+  'Washington',
   'China',
   'North America',
   'South America',
@@ -40,8 +49,11 @@ const EXPECTED_REGIONS = [
   'Kenya'
 ];
 
-test('all 14 preset regions exist with valid bounds and >= 20 unique animals inside bounds', () => {
-  assert.equal(PRESET_REGIONS.length, 14);
+test('all 16 preset regions exist with valid bounds and >= 20 unique animals inside bounds', () => {
+  assert.equal(PRESET_REGIONS.length, 16);
+  assert.equal(PRESET_REGIONS[0].name, 'United States');
+  assert.equal(PRESET_REGIONS[1].name, 'Florida');
+  assert.equal(PRESET_REGIONS[2].name, 'Washington');
   const names = PRESET_REGIONS.map((r) => r.name);
   for (const expected of EXPECTED_REGIONS) {
     assert.ok(names.includes(expected), `Missing preset region: ${expected}`);
@@ -228,4 +240,92 @@ test('static relative paths and zero forbidden CORS headers in source', () => {
     const content = fs.readFileSync(path.join(srcDir, file), 'utf8');
     assert.ok(!/User-Agent/i.test(content), `Forbidden User-Agent header found in ${file}`);
   }
+});
+
+test('v1.1 Esri map providers, state boundary polygons, and watermark detector removal', () => {
+  assert.ok(MAP_TILE_PROVIDERS.street.url.includes('World_Street_Map/MapServer/tile/{z}/{y}/{x}'));
+  assert.ok(MAP_TILE_PROVIDERS.atlas.url.includes('NatGeo_World_Map/MapServer/tile/{z}/{y}/{x}'));
+  assert.ok(MAP_TILE_PROVIDERS.osm.url.includes('openstreetmap.org/{z}/{x}/{y}.png'));
+
+  const florida = PRESET_REGIONS.find((r) => r.id === 'florida');
+  const washington = PRESET_REGIONS.find((r) => r.id === 'washington');
+  assert.ok(Array.isArray(florida?.boundaryPolygon) && florida.boundaryPolygon.length >= 20);
+  assert.ok(Array.isArray(washington?.boundaryPolygon) && washington.boundaryPolygon.length >= 18);
+
+  const root = path.resolve(import.meta.dirname, '..');
+  const mapViewSrc = fs.readFileSync(path.join(root, 'src/mapView.js'), 'utf8');
+  assert.equal(mapViewSrc.includes('isGrayscaleWatermarkTile'), false);
+
+  const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert.ok(indexHtml.includes("<h1>Alan's Map ABC</h1>"));
+  assert.ok(indexHtml.includes("<title>Alan's Map ABC — Animal Map Typing Game</title>"));
+});
+
+test('v1.1 readingSentences covers every built-in animal across all 16 regions (4-8 words)', () => {
+  for (const region of PRESET_REGIONS) {
+    const pool = REGION_ANIMALS[region.id];
+    for (const animal of pool) {
+      assert.ok(
+        Object.prototype.hasOwnProperty.call(ANIMAL_SENTENCES, animal.name),
+        `Missing sentence in ANIMAL_SENTENCES for ${animal.name}`
+      );
+      const sentence = getReadingSentence(animal, region);
+      const words = splitSentenceWords(sentence);
+      assert.ok(
+        words.length >= 4 && words.length <= 8,
+        `Sentence "${sentence}" has ${words.length} words (expected 4..8)`
+      );
+      assert.ok(/^[A-Z].*[.!]$/.test(sentence), `Sentence formatting check failed: ${sentence}`);
+    }
+  }
+
+  const liveFallback = getReadingSentence(
+    { name: 'Painted Turtle', category: 'reptile' },
+    { id: 'custom-paris', name: 'Paris' }
+  );
+  const liveWords = splitSentenceWords(liveFallback);
+  assert.ok(liveWords.length >= 4 && liveWords.length <= 8);
+});
+
+test('v1.1 Nominatim GeoJSON boundary preservation and word-by-word reading highlights', async () => {
+  const nominatim = normalizeNominatimResult([
+    {
+      lat: '27.9944',
+      lon: '-81.7602',
+      display_name: 'Florida, United States',
+      boundingbox: ['24.39', '31.00', '-87.63', '-79.97'],
+      geojson: {
+        type: 'Polygon',
+        coordinates: [[[-87.6, 30.9], [-80.1, 30.7], [-80.4, 25.2], [-87.6, 30.9]]]
+      }
+    }
+  ]);
+  assert.equal(nominatim.geojson?.type, 'Polygon');
+
+  const sound = new SoundController();
+  const seenWords = [];
+  let completed = false;
+  await new Promise((resolve) => {
+    sound.readSentenceWordByWord(['Panda', 'lives', 'in', 'China.'], {
+      onWordStart(idx) {
+        seenWords.push(idx);
+      },
+      onComplete(info) {
+        completed = !info?.cancelled;
+        resolve();
+      }
+    });
+  });
+
+  assert.deepEqual(seenWords, [0, 1, 2, 3]);
+  assert.equal(completed, true);
+
+  const cancelledEvents = [];
+  sound.readSentenceWordByWord(['Orca', 'swims', 'in', 'sea.'], {
+    onComplete(info) {
+      cancelledEvents.push(Boolean(info?.cancelled));
+    }
+  });
+  sound.stopReading();
+  assert.deepEqual(cancelledEvents, [true]);
 });

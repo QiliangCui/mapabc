@@ -3,10 +3,10 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>Map ABC — Animal Map Typing Game</title>
+    <title>Alan's Map ABC — Animal Map Typing Game</title>
     <meta
       name="description"
-      content="Map ABC is an English animal map typing game for kids to explore animals around the world and practice typing their names."
+      content="Alan's Map ABC is an English animal map typing game for kids to explore animals around the world and practice typing their names."
     />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -27,7 +27,7 @@
         <div class="brand-block">
           <div class="brand-title-row">
             <span class="brand-globe" aria-hidden="true">🌍</span>
-            <h1>Map ABC</h1>
+            <h1>Alan's Map ABC</h1>
           </div>
           <p class="brand-subtitle">Find animals on the map and type their names!</p>
         </div>
@@ -108,7 +108,47 @@
               Eagles, bison, and forest bears
             </p>
           </div>
-          <div id="map-status-pill" class="map-status-pill">10 animals ready</div>
+          <div class="map-toolbar">
+            <button
+              id="btn-map-style"
+              type="button"
+              class="btn-kid btn-cream btn-sm"
+              data-map-style="street"
+              aria-label="Toggle map style between Street and Atlas"
+            >
+              Map: Street / Atlas
+            </button>
+            <div class="zoom-group" role="group" aria-label="Map zoom controls">
+              <button
+                id="btn-zoom-in"
+                type="button"
+                class="btn-kid btn-cream btn-sm btn-zoom"
+                aria-label="Zoom in"
+                title="Zoom in"
+              >
+                +
+              </button>
+              <button
+                id="btn-zoom-out"
+                type="button"
+                class="btn-kid btn-cream btn-sm btn-zoom"
+                aria-label="Zoom out"
+                title="Zoom out"
+              >
+                −
+              </button>
+              <button
+                id="btn-zoom-reset"
+                type="button"
+                class="btn-kid btn-cream btn-sm"
+                aria-label="Reset map zoom"
+                title="Reset map view"
+              >
+                Reset
+              </button>
+            </div>
+            <div id="map-status-pill" class="map-status-pill">10 animals ready</div>
+          </div>
         </header>
 
         <div id="map-stage" class="map-stage">
@@ -121,6 +161,31 @@
             Finding animals on the map...
           </div>
         </div>
+
+        <section id="reading-bar" class="reading-bar" aria-label="Reading practice">
+          <div class="reading-info">
+            <span id="reading-animal-badge" class="reading-badge">Reading Practice</span>
+            <div
+              id="reading-sentence"
+              class="reading-sentence"
+              role="button"
+              tabindex="0"
+              aria-label="Click to read sentence word by word"
+            >
+              <span class="reading-placeholder">
+                Find an animal on the map to read a fun sentence!
+              </span>
+            </div>
+          </div>
+          <button
+            id="btn-read-sentence"
+            type="button"
+            class="btn-kid btn-primary btn-sm reading-btn"
+            disabled
+          >
+            Read to Me
+          </button>
+        </section>
       </main>
     </div>
 

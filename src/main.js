@@ -8,6 +8,7 @@ import {
 import { SoundController } from './audio.js';
 import { launchConfetti } from './confetti.js';
 import { MapView } from './mapView.js';
+import { getReadingSentence, splitSentenceWords } from './readingSentences.js';
 
 const elements = {
   currentRegionName: document.getElementById('current-region-name'),
@@ -22,6 +23,10 @@ const elements = {
   foundChips: document.getElementById('found-chips'),
   mapRegionTitle: document.getElementById('map-region-title'),
   mapRegionTagline: document.getElementById('map-region-tagline'),
+  btnMapStyle: document.getElementById('btn-map-style'),
+  btnZoomIn: document.getElementById('btn-zoom-in'),
+  btnZoomOut: document.getElementById('btn-zoom-out'),
+  btnZoomReset: document.getElementById('btn-zoom-reset'),
   mapStatusPill: document.getElementById('map-status-pill'),
   mapStage: document.getElementById('map-stage'),
   leafletEl: document.getElementById('leaflet-map'),
@@ -30,6 +35,10 @@ const elements = {
   cardsLayerEl: document.getElementById('cards-layer'),
   confettiLayerEl: document.getElementById('confetti-layer'),
   loadingBanner: document.getElementById('loading-banner'),
+  readingBar: document.getElementById('reading-bar'),
+  readingAnimalBadge: document.getElementById('reading-animal-badge'),
+  readingSentence: document.getElementById('reading-sentence'),
+  btnReadSentence: document.getElementById('btn-read-sentence'),
   mapPickerModal: document.getElementById('map-picker-modal'),
   btnCloseMapModal: document.getElementById('btn-close-map-modal'),
   placeSearchForm: document.getElementById('place-search-form'),
@@ -50,7 +59,10 @@ const state = {
   animals: [],
   displayCase: 'upper',
   roundToken: 0,
-  isOfflineMap: false
+  isOfflineMap: false,
+  mapStyle: 'street',
+  readingWords: [],
+  isReading: false
 };
 
 const mapView = new MapView(
@@ -63,9 +75,14 @@ const mapView = new MapView(
   },
   {
     onCardClick(animal) {
-      sound.speakWord(animal.name);
-      const display = formatAnimalLabel(animal.name, state.displayCase);
-      setHint(`Listen and type: ${display}`, 'is-match-preview');
+      if (animal.matched) {
+        showReadingSentence(animal);
+        startReadingSentence();
+      } else {
+        sound.speakWord(animal.name);
+        const display = formatAnimalLabel(animal.name, state.displayCase);
+        setHint(`Listen and type: ${display}`, 'is-match-preview');
+      }
       focusInput();
     },
     onTileStatusChange(isOffline) {
@@ -74,6 +91,98 @@ const mapView = new MapView(
     }
   }
 );
+
+function clearSpeakingHighlights() {
+  const spans = elements.readingSentence?.querySelectorAll('.reading-word') || [];
+  for (const span of spans) {
+    span.classList.remove('is-speaking');
+  }
+}
+
+function stopReadingSentence() {
+  sound.stopReading();
+  state.isReading = false;
+  clearSpeakingHighlights();
+  if (elements.btnReadSentence) {
+    elements.btnReadSentence.textContent = 'Read to Me';
+  }
+}
+
+function startReadingSentence() {
+  if (!state.readingWords.length) return;
+  if (state.isReading) {
+    stopReadingSentence();
+    return;
+  }
+
+  state.isReading = true;
+  if (elements.btnReadSentence) {
+    elements.btnReadSentence.textContent = 'Stop';
+  }
+
+  sound.readSentenceWordByWord(state.readingWords, {
+    onWordStart(idx) {
+      clearSpeakingHighlights();
+      const target = elements.readingSentence?.querySelector(
+        `.reading-word[data-word-index="${idx}"]`
+      );
+      if (target) {
+        target.classList.add('is-speaking');
+      }
+    },
+    onComplete() {
+      state.isReading = false;
+      clearSpeakingHighlights();
+      if (elements.btnReadSentence) {
+        elements.btnReadSentence.textContent = 'Read to Me';
+      }
+    }
+  });
+}
+
+function showReadingSentence(animal) {
+  stopReadingSentence();
+  const sentence = getReadingSentence(animal, state.region);
+  const words = splitSentenceWords(sentence);
+  state.readingWords = words;
+
+  if (elements.readingAnimalBadge) {
+    elements.readingAnimalBadge.textContent = formatAnimalLabel(animal.name, state.displayCase);
+  }
+
+  if (elements.readingSentence) {
+    elements.readingSentence.replaceChildren();
+    words.forEach((word, idx) => {
+      const span = document.createElement('span');
+      span.className = 'reading-word';
+      span.dataset.wordIndex = String(idx);
+      span.textContent = word;
+      elements.readingSentence.appendChild(span);
+    });
+  }
+
+  if (elements.btnReadSentence) {
+    elements.btnReadSentence.disabled = words.length === 0;
+  }
+}
+
+function clearReadingSentence() {
+  stopReadingSentence();
+  state.readingWords = [];
+  if (elements.readingAnimalBadge) {
+    elements.readingAnimalBadge.textContent = 'Reading Practice';
+  }
+  if (elements.readingSentence) {
+    elements.readingSentence.replaceChildren();
+    const placeholder = document.createElement('span');
+    placeholder.className = 'reading-placeholder';
+    placeholder.textContent = 'Find an animal on the map to read a fun sentence!';
+    elements.readingSentence.appendChild(placeholder);
+  }
+  if (elements.btnReadSentence) {
+    elements.btnReadSentence.disabled = true;
+  }
+}
 
 function focusInput() {
   if (!elements.mapPickerModal.hidden || !elements.completionModal.hidden) return;
@@ -195,6 +304,7 @@ async function loadRegion(region, options = {}) {
   const token = ++state.roundToken;
   state.region = region;
   closeCompletionModal();
+  clearReadingSentence();
 
   elements.currentRegionName.textContent = region.name;
   elements.mapRegionTitle.textContent = region.name;
@@ -220,6 +330,7 @@ async function loadRegion(region, options = {}) {
 
 function resetCurrentRound() {
   closeCompletionModal();
+  clearReadingSentence();
   state.animals = state.animals.map((animal) => ({ ...animal, matched: false }));
   elements.animalInput.value = '';
   mapView.updateCardStates(state.animals, new Set());
@@ -242,6 +353,7 @@ function handleAnimalMatch(matchedAnimal) {
     originY: coords?.yPct ?? 50
   });
   sound.playMatchChime();
+  showReadingSentence(matchedAnimal);
   sound.speakWord(matchedAnimal.name);
 
   const label = formatAnimalLabel(matchedAnimal.name, state.displayCase);
@@ -385,6 +497,48 @@ function wireEvents() {
   elements.btnChangeMapModal.addEventListener('click', () => {
     closeCompletionModal();
     openMapPicker();
+  });
+
+  elements.btnMapStyle?.addEventListener('click', () => {
+    const nextStyle = state.mapStyle === 'street' ? 'atlas' : 'street';
+    state.mapStyle = mapView.setMapStyle(nextStyle);
+    elements.btnMapStyle.dataset.mapStyle = state.mapStyle;
+    elements.btnMapStyle.textContent =
+      state.mapStyle === 'street' ? 'Map: Street / Atlas' : 'Map: Atlas / Street';
+    focusInput();
+  });
+
+  elements.btnZoomIn?.addEventListener('click', () => {
+    mapView.zoomIn();
+    focusInput();
+  });
+
+  elements.btnZoomOut?.addEventListener('click', () => {
+    mapView.zoomOut();
+    focusInput();
+  });
+
+  elements.btnZoomReset?.addEventListener('click', () => {
+    mapView.resetView();
+    focusInput();
+  });
+
+  elements.btnReadSentence?.addEventListener('click', () => {
+    startReadingSentence();
+    focusInput();
+  });
+
+  elements.readingSentence?.addEventListener('click', () => {
+    if (!state.readingWords.length) return;
+    startReadingSentence();
+    focusInput();
+  });
+
+  elements.readingSentence?.addEventListener('keydown', (event) => {
+    if ((event.key === 'Enter' || event.key === ' ') && state.readingWords.length) {
+      event.preventDefault();
+      startReadingSentence();
+    }
   });
 
   let rafPending = false;
