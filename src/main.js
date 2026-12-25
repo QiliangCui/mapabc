@@ -1,4 +1,8 @@
-import { PRESET_REGIONS, getRegionById } from './regions.js';
+import {
+  PRESET_REGIONS,
+  findMatchingPresetRegion,
+  getRegionById
+} from './regions.js';
 import {
   discoverAnimalsForRegion,
   discoverMoreAnimalsForBounds,
@@ -641,6 +645,14 @@ async function handlePlaceSearch(event) {
   const query = elements.placeSearchInput.value.trim();
   if (!query) {
     elements.placeSearchStatus.textContent = 'Type a city, country, or region name.';
+    return;
+  }
+
+  const matchedPreset = findMatchingPresetRegion(query);
+  if (matchedPreset) {
+    elements.placeSearchInput.value = '';
+    closeMapPicker();
+    loadRegion(matchedPreset);
     return;
   }
 

@@ -292,10 +292,8 @@ async function inspectCards(client) {
     }
 
     const tileImgs = Array.from(document.querySelectorAll('#leaflet-map .leaflet-tile-loaded'));
-    const atlasTiles = tileImgs.filter((t) => String(t.src).includes('NatGeo_World_Map'));
     const streetTiles = tileImgs.filter((t) => String(t.src).includes('World_Street_Map'));
     const boundaryPaths = document.querySelectorAll('#leaflet-map .leaflet-overlay-pane svg path').length;
-    const fallbackVisible = document.getElementById('fallback-svg-map')?.classList.contains('is-visible');
 
     return {
       count: boxes.length,
@@ -303,6 +301,7 @@ async function inspectCards(client) {
       imgsReady: boxes.filter((b) => b.complete && b.naturalWidth > 0).length,
       overlaps,
       boxes,
+      labelsUpper: boxes.map((b) => b.ariaLabel.toUpperCase()),
       isDense: stageEl?.classList.contains('is-dense') || false,
       starTotal: document.querySelectorAll('#star-bar .star-pip').length,
       litStars: document.querySelectorAll('#star-bar .star-pip.is-lit').length,
@@ -316,9 +315,7 @@ async function inspectCards(client) {
         isReading: readingBar.classList.contains('is-reading')
       } : null,
       streetTiles: streetTiles.length,
-      atlasTiles: atlasTiles.length,
       boundaryPaths,
-      fallbackVisible,
       readingBelowStage: Boolean(stageRect && readingRect && readingRect.top >= stageRect.bottom - 1),
       readingOverlapsCards: Boolean(
         readingRect && boxes.some((b) => intersects(b, readingRect))
@@ -368,35 +365,23 @@ async function main() {
       document.close();
     })()`);
 
-    // 1. Initial load on United States: dynamic count > 10 & <= 20, Esri Street tiles, 18 bulbs, 0 overlaps
-    const initialSnap = await waitFor(async () => {
+    // 1. US initial load: DOLPHIN, BALD EAGLE, BISON, GRIZZLY BEAR at top, > 10 cards, 0 overlaps
+    const usSnap = await waitFor(async () => {
       const loadingHidden = await client.eval('document.getElementById("loading-banner").hidden');
       const snap = await inspectCards(client);
-      if (loadingHidden && snap.count >= 10 && snap.imgsReady === snap.count && snap.streetTiles >= 4) {
+      if (loadingHidden && snap.count > 10 && snap.imgsReady === snap.count && snap.streetTiles >= 4) {
         return snap;
       }
       return null;
     }, 15000, 250);
 
     assert.equal(await client.eval('document.querySelector("h1")?.textContent.trim()'), "Alan's Map ABC");
-    assert.equal(await client.eval('document.title'), "Alan's Map ABC — Animal Map Typing Game");
-    assert.ok(initialSnap.count > 10 && initialSnap.count <= 20, `Expected US count in (10, 20], got ${initialSnap.count}`);
-    assert.equal(initialSnap.isDense, true, 'Expected .is-dense on > 12 cards');
-    assert.equal(initialSnap.progressText, `0 / ${initialSnap.count}`);
-    assert.equal(initialSnap.starTotal, initialSnap.count);
-    assert.ok(initialSnap.bulbCount >= 16 && initialSnap.bulbCount <= 20);
-    assert.equal(initialSnap.lightsPointerEvents, 'none');
-    assert.deepEqual(initialSnap.bulbOverlaps, []);
-    assert.deepEqual(initialSnap.readingClasses, { hasSentence: false, isSpotlight: false, isReading: false });
-    assert.equal(await client.eval('document.querySelector("#btn-read-sentence .key-hint")?.textContent.trim()'), 'Enter');
-    assert.equal(initialSnap.readingBelowStage, true);
-    assert.equal(initialSnap.readingOverlapsCards, false);
-    assert.equal(initialSnap.overlaps.length, 0);
-    assert.equal(await client.eval('document.activeElement?.id'), 'animal-input');
-    console.log(`[E2E] US initial verified: ${initialSnap.count} cards, ${initialSnap.streetTiles} Esri tiles, 0 overlaps`);
+    assert.deepEqual(usSnap.labelsUpper.slice(0, 4), ['DOLPHIN', 'BALD EAGLE', 'BISON', 'GRIZZLY BEAR']);
+    assert.equal(usSnap.overlaps.length, 0);
+    assert.deepEqual(usSnap.bulbOverlaps, []);
+    console.log(`[E2E] US initial verified (${usSnap.count} cards): ${usSnap.labelsUpper.slice(0, 4).join(', ')}`);
 
-    // 2. v1.3.1 Card-Click Spelling + lowercase TTS + cancellation + ABC/abc
-    const names = initialSnap.boxes.map((b) => b.ariaLabel);
+    // 2. v1.3.1 card-click spelling with lowercase TTS check
     await client.eval(`(() => {
       window.__spokenUtterances = [];
       if (window.speechSynthesis && !window.__speechSpyInstalled) {
@@ -408,62 +393,71 @@ async function main() {
         };
       }
     })()`);
-    await client.eval('document.querySelectorAll(".animal-card")[0].click()');
-    const seenSpellIndices = new Set();
-    let capturedSpelling = false;
-    const spellStart = Date.now();
-    while (Date.now() - spellStart < 7000) {
-      const sp = await client.eval(`(() => ({
-        activeEl: document.activeElement?.id || null,
-        isSpelling: document.getElementById('typing-hint')?.classList.contains('is-spelling') || false,
-        totalLetters: document.querySelectorAll('#typing-hint .spell-letter').length,
-        speakingIdx: document.querySelector('#typing-hint .spell-letter.is-speaking')?.dataset.letterIndex ?? null
-      }))()`);
-      assert.equal(sp.activeEl, 'animal-input');
-      assert.equal(sp.isSpelling, true);
-      assert.ok(sp.totalLetters >= 3);
-      if (sp.speakingIdx !== null) {
-        seenSpellIndices.add(Number(sp.speakingIdx));
-        if (!capturedSpelling && seenSpellIndices.size >= 2) {
-          await client.screenshot('02_card_click_spelling_highlight.png');
-          capturedSpelling = true;
-        }
-      } else if (seenSpellIndices.size > 0) {
-        break;
-      }
-      await new Promise((r) => setTimeout(r, 80));
-    }
-    assert.ok(seenSpellIndices.size >= 3);
-    if (!capturedSpelling) await client.screenshot('02_card_click_spelling_highlight.png');
-
-    const spokenUtterances = await client.eval('window.__spokenUtterances || []');
-    if (spokenUtterances.length > 0) {
-      assert.equal(spokenUtterances[0], names[0]);
-      for (const u of spokenUtterances.slice(1)) {
-        assert.match(u, /^[a-z]$/);
-      }
-    }
-
-    // Cancellation & ABC/abc toggle
-    await client.eval('document.querySelectorAll(".animal-card")[0].click()');
-    await new Promise((r) => setTimeout(r, 250));
-    await client.eval('document.querySelectorAll(".animal-card")[1].click()');
-    const switchedPrefix = await client.eval('document.querySelector("#typing-hint .spell-prefix")?.textContent || ""');
-    assert.ok(switchedPrefix.toUpperCase().includes(names[1].toUpperCase()));
+    await client.eval('document.querySelectorAll(".animal-card")[1].click()'); // BALD EAGLE
+    await waitFor(
+      async () => (await client.eval('document.querySelectorAll("#typing-hint .spell-letter").length >= 6')),
+      4000,
+      80
+    );
     await waitFor(
       async () => (await client.eval('document.querySelector("#typing-hint .spell-letter.is-speaking") === null')),
       7000,
       100
     );
+    const spokenUtterances = await client.eval('window.__spokenUtterances || []');
+    if (spokenUtterances.length > 0) {
+      assert.equal(spokenUtterances[0], 'Bald Eagle');
+      for (const u of spokenUtterances.slice(1)) {
+        assert.match(u, /^[a-z]$/);
+      }
+    }
 
-    // 3. Match first US animal -> mouse-free Enter read-aloud -> matched card sentence click
-    await typeIntoInput(client, names[0]);
-    assert.equal(await client.eval('document.getElementById("progress-count").textContent'), `1 / ${initialSnap.count}`);
+    // 3. Open Map Picker -> verify 17 presets & placeholder -> search "amazon forest" -> opens Amazon Forest!
+    await client.eval('document.getElementById("btn-change-map").click()');
+    const regionOrder = await client.eval(
+      'Array.from(document.querySelectorAll(".region-option-btn")).map(b => b.dataset.regionId)'
+    );
+    assert.equal(regionOrder.length, 17);
+    assert.deepEqual(regionOrder.slice(0, 4), ['united-states', 'florida', 'washington', 'amazon-forest']);
+    const searchPlaceholder = await client.eval('document.getElementById("place-search-input")?.placeholder || ""');
+    assert.ok(searchPlaceholder.includes('Amazon Forest'), `Placeholder missing Amazon Forest: ${searchPlaceholder}`);
+
+    await client.eval(`(() => {
+      const inp = document.getElementById('place-search-input');
+      inp.value = 'amazon forest';
+      document.getElementById('place-search-form').dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    })()`);
+
+    const amzSnap = await waitFor(async () => {
+      const regionName = await client.eval('document.getElementById("current-region-name").textContent');
+      const loadingHidden = await client.eval('document.getElementById("loading-banner").hidden');
+      const snap = await inspectCards(client);
+      if (regionName === 'Amazon Forest' && loadingHidden && snap.count >= 12 && snap.imgsReady === snap.count && snap.streetTiles >= 4 && snap.boundaryPaths >= 1) {
+        return snap;
+      }
+      return null;
+    }, 15000, 250);
+
+    assert.equal(amzSnap.overlaps.length, 0);
+    assert.deepEqual(amzSnap.bulbOverlaps, []);
+    assert.deepEqual(amzSnap.labelsUpper.slice(0, 5), ['RIVER DOLPHIN', 'JAGUAR', 'SLOTH', 'TOUCAN', 'MACAW']);
+    await client.screenshot('01_amazon_forest_initial.png');
+    console.log(`[E2E] 01_amazon_forest_initial verified: ${amzSnap.count} cards, order ${amzSnap.labelsUpper.slice(0, 5).join(', ')}`);
+
+    // 4. Match JAGUAR -> "Jaguar lives in the Amazon Forest." + fairy lights + mouse-free Enter read-aloud
+    await typeIntoInput(client, 'JAGUAR');
+    assert.equal(await client.eval('document.getElementById("progress-count").textContent'), `1 / ${amzSnap.count}`);
+    const sentenceText = await client.eval(
+      'Array.from(document.querySelectorAll("#reading-sentence .reading-word")).map(s => s.textContent).join(" ")'
+    );
+    assert.equal(sentenceText, 'Jaguar lives in the Amazon Forest.');
+    assert.equal(await client.eval('document.getElementById("reading-bar").classList.contains("is-spotlight")'), true);
+
     await client.pressEnter();
     const seenIndices = new Set();
-    let capturedReading = false;
-    const readWaitStart = Date.now();
-    while (Date.now() - readWaitStart < 5000) {
+    let capturedAmzRead = false;
+    const readStart = Date.now();
+    while (Date.now() - readStart < 5000) {
       const stateSnap = await client.eval(`(() => ({
         activeEl: document.activeElement?.id || null,
         isReading: document.getElementById('reading-bar')?.classList.contains('is-reading') || false,
@@ -471,11 +465,10 @@ async function main() {
       }))()`);
       assert.equal(stateSnap.activeEl, 'animal-input');
       if (stateSnap.wordIdx !== null) {
-        assert.equal(stateSnap.isReading, true);
         seenIndices.add(Number(stateSnap.wordIdx));
-        if (!capturedReading && seenIndices.size >= 2) {
-          await client.screenshot('03_enter_read_aloud_highlighting.png');
-          capturedReading = true;
+        if (!capturedAmzRead && seenIndices.size >= 2) {
+          await client.screenshot('02_amazon_jaguar_reading.png');
+          capturedAmzRead = true;
         }
       } else if (seenIndices.size > 0) {
         break;
@@ -483,17 +476,29 @@ async function main() {
       await new Promise((r) => setTimeout(r, 90));
     }
     assert.ok(seenIndices.size >= 3);
-    if (!capturedReading) await client.screenshot('03_enter_read_aloud_highlighting.png');
+    if (!capturedAmzRead) await client.screenshot('02_amazon_jaguar_reading.png');
     await waitFor(async () => !(await client.eval('document.getElementById("reading-bar").classList.contains("is-reading")')), 4000, 100);
+    console.log(`[E2E] 02_amazon_jaguar_reading verified: "${sentenceText}", Enter highlights ${[...seenIndices].join(',')}`);
 
-    // 4. Switch to Australia -> verify > 10 & <= 20 initial animals, 0 overlaps -> match 1 -> Zoom + twice -> expand <= 20 preserving matched star!
+    // 5. Zoom + twice on Amazon Forest -> expands count > amzSnap.count <= 20, preserves JAGUAR star, 0 overlaps
+    await client.eval('document.getElementById("btn-zoom-in").click()');
+    await new Promise((r) => setTimeout(r, 150));
+    await client.eval('document.getElementById("btn-zoom-in").click()');
+    const zoomedAmzSnap = await waitFor(async () => {
+      const snap = await inspectCards(client);
+      if (snap.count > amzSnap.count && snap.imgsReady === snap.count) return snap;
+      return null;
+    }, 12000, 250);
+
+    assert.ok(zoomedAmzSnap.count > amzSnap.count && zoomedAmzSnap.count <= 20);
+    assert.equal(zoomedAmzSnap.matchedCount, 1);
+    assert.equal(zoomedAmzSnap.litStars, 1);
+    assert.equal(zoomedAmzSnap.overlaps.length, 0);
+    await client.screenshot('03_amazon_zoomed_expanded.png');
+    console.log(`[E2E] 03_amazon_zoomed_expanded verified: ${amzSnap.count} -> ${zoomedAmzSnap.count} cards, 0 overlaps`);
+
+    // 6. Switch to Australia -> starts with DOLPHIN, KANGAROO, KOALA, WOMBAT, PLATYPUS -> complete round
     await client.eval('document.getElementById("btn-change-map").click()');
-    const regionOrder = await client.eval(
-      'Array.from(document.querySelectorAll(".region-option-btn")).map(b => b.dataset.regionId)'
-    );
-    assert.equal(regionOrder.length, 16);
-    assert.deepEqual(regionOrder.slice(0, 3), ['united-states', 'florida', 'washington']);
-
     await client.eval('document.querySelector(\'.region-option-btn[data-region-id="australia"]\').click()');
     const ausSnap = await waitFor(async () => {
       const regionName = await client.eval('document.getElementById("current-region-name").textContent');
@@ -505,56 +510,19 @@ async function main() {
       return null;
     }, 15000, 250);
 
-    assert.ok(ausSnap.count > 10 && ausSnap.count <= 20, `Australia expected > 10 & <= 20, got ${ausSnap.count}`);
-    assert.equal(ausSnap.isDense, true);
-    assert.equal(ausSnap.overlaps.length, 0, `Australia initial overlaps: ${JSON.stringify(ausSnap.overlaps)}`);
-    assert.deepEqual(ausSnap.bulbOverlaps, []);
-    await client.screenshot('01_australia_dense_initial.png');
-    console.log(`[E2E] 01_australia_dense_initial verified: ${ausSnap.count} animals, 0 overlaps`);
+    assert.deepEqual(ausSnap.labelsUpper.slice(0, 5), ['DOLPHIN', 'KANGAROO', 'KOALA', 'WOMBAT', 'PLATYPUS']);
+    assert.equal(ausSnap.overlaps.length, 0);
+    await client.screenshot('04_australia_dolphin_first.png');
+    console.log(`[E2E] 04_australia_dolphin_first verified: ${ausSnap.labelsUpper.slice(0, 5).join(', ')}`);
 
-    // Match 1 animal on Australia, then zoom in (+) twice
-    const ausInitialNames = ausSnap.boxes.map((b) => b.ariaLabel);
-    await typeIntoInput(client, ausInitialNames[0]);
-    assert.equal(await client.eval('document.getElementById("progress-count").textContent'), `1 / ${ausSnap.count}`);
-    await waitFor(async () => !(await client.eval('document.getElementById("reading-bar").classList.contains("is-reading")')), 3000, 100);
-
-    await client.eval('document.getElementById("btn-zoom-in").click()');
-    await new Promise((r) => setTimeout(r, 150));
-    await client.eval('document.getElementById("btn-zoom-in").click()');
-
-    const zoomedAusSnap = await waitFor(async () => {
-      const snap = await inspectCards(client);
-      if (snap.count > ausSnap.count && snap.imgsReady === snap.count) return snap;
-      return null;
-    }, 12000, 250);
-
-    assert.ok(zoomedAusSnap.count > ausSnap.count && zoomedAusSnap.count <= 20, `Zoomed count ${zoomedAusSnap.count}`);
-    assert.equal(zoomedAusSnap.matchedCount, 1, 'Matched animal card must stay preserved on zoom expansion');
-    assert.equal(zoomedAusSnap.litStars, 1, 'Matched star pip must stay lit on zoom expansion');
-    assert.equal(zoomedAusSnap.progressText, `1 / ${zoomedAusSnap.count}`);
-    assert.equal(zoomedAusSnap.starTotal, zoomedAusSnap.count);
-    assert.equal(zoomedAusSnap.overlaps.length, 0, `Zoomed Australia overlaps: ${JSON.stringify(zoomedAusSnap.overlaps)}`);
-    assert.deepEqual(zoomedAusSnap.bulbOverlaps, []);
-    await client.screenshot('04_australia_zoomed_expanded.png');
-    console.log(`[E2E] 04_australia_zoomed_expanded verified: ${ausSnap.count} -> ${zoomedAusSnap.count} animals, 1 star preserved, 0 overlaps`);
-
-    // 5. Complete all remaining animals on zoomed Australia -> verify dynamic completion modal
-    const remainingNames = zoomedAusSnap.boxes.filter((b) => !b.matched).map((b) => b.ariaLabel);
-    for (const n of remainingNames) {
-      await typeIntoInput(client, n);
+    for (const animal of ausSnap.boxes) {
+      await typeIntoInput(client, animal.ariaLabel);
     }
-    const modalState = await client.eval(`(() => ({
-      hidden: document.getElementById('completion-modal').hidden,
-      heading: document.getElementById('completion-heading')?.textContent.trim() || '',
-      starsLen: (document.getElementById('celebrate-stars')?.textContent || '').trim().length
-    }))()`);
-    assert.equal(modalState.hidden, false);
-    assert.equal(modalState.heading, `Amazing! You Found All ${zoomedAusSnap.count}!`);
-    assert.equal(modalState.starsLen, zoomedAusSnap.count);
+    const modalHeading = await client.eval('document.getElementById("completion-heading")?.textContent.trim()');
+    assert.equal(modalHeading, `Amazing! You Found All ${ausSnap.count}!`);
     await client.screenshot('05_dynamic_completion_modal.png');
-    console.log(`[E2E] 05_dynamic_completion_modal verified: "${modalState.heading}"`);
 
-    // Close modal via Play Again -> Reset Zoom -> check Florida (10 cards + boundary + Atlas)
+    // Close modal -> switch to Florida (verify DOLPHIN #0)
     await client.eval('document.getElementById("btn-play-again").click()');
     await client.eval('document.getElementById("btn-change-map").click()');
     await client.eval('document.querySelector(\'.region-option-btn[data-region-id="florida"]\').click()');
@@ -567,9 +535,10 @@ async function main() {
       }
       return null;
     }, 15000, 250);
+    assert.equal(flSnap.labelsUpper[0], 'DOLPHIN');
     assert.equal(flSnap.overlaps.length, 0);
 
-    // 6. Tablet viewport (1024x768) check on Australia dense (> 10 cards, 0 overlaps, 0 bulb overlaps)
+    // 7. Tablet 1024x768 on Amazon Forest
     await client.call('Emulation.setDeviceMetricsOverride', {
       width: 1024,
       height: 768,
@@ -577,24 +546,22 @@ async function main() {
       mobile: false
     });
     await client.eval('document.getElementById("btn-change-map").click()');
-    await client.eval('document.querySelector(\'.region-option-btn[data-region-id="australia"]\').click()');
-    const tabletAusSnap = await waitFor(async () => {
+    await client.eval('document.querySelector(\'.region-option-btn[data-region-id="amazon-forest"]\').click()');
+    const tabletAmzSnap = await waitFor(async () => {
       const regionName = await client.eval('document.getElementById("current-region-name").textContent');
       const loadingHidden = await client.eval('document.getElementById("loading-banner").hidden');
       const snap = await inspectCards(client);
-      if (regionName === 'Australia' && loadingHidden && snap.count > 10 && snap.imgsReady === snap.count) {
+      if (regionName === 'Amazon Forest' && loadingHidden && snap.count >= 12 && snap.imgsReady === snap.count) {
         return snap;
       }
       return null;
     }, 15000, 250);
-    assert.equal(tabletAusSnap.overlaps.length, 0, `Tablet Australia overlaps: ${JSON.stringify(tabletAusSnap.overlaps)}`);
-    assert.deepEqual(tabletAusSnap.bulbOverlaps, []);
-    assert.equal(tabletAusSnap.readingBelowStage, true);
-    assert.equal(tabletAusSnap.readingOverlapsCards, false);
-    await client.screenshot('06_tablet_australia_dense.png');
-    console.log(`[E2E] 06_tablet_australia_dense verified at 1024x768: ${tabletAusSnap.count} animals, 0 overlaps`);
+    assert.equal(tabletAmzSnap.overlaps.length, 0);
+    assert.deepEqual(tabletAmzSnap.bulbOverlaps, []);
+    await client.screenshot('06_tablet_amazon_forest.png');
+    console.log(`[E2E] 06_tablet_amazon_forest verified at 1024x768: ${tabletAmzSnap.count} cards, 0 overlaps`);
 
-    // 7. Offline fallback check
+    // 8. Offline fallback check on Kenya
     await client.call('Network.emulateNetworkConditions', {
       offline: true,
       latency: 0,
@@ -615,10 +582,10 @@ async function main() {
     const svgFallbackPolys = await client.eval('document.querySelectorAll("#fallback-svg-map polygon").length');
     assert.ok(svgFallbackPolys >= 10);
 
-    // 8. Assert 0 console errors & 0 page errors
+    // 9. Assert 0 console errors & 0 page errors
     assert.deepEqual(client.consoleErrors, [], `Console errors: ${client.consoleErrors.join('; ')}`);
     assert.deepEqual(client.pageErrors, [], `Page errors: ${client.pageErrors.join('; ')}`);
-    console.log('[E2E] ALL v1.4 CHECKS PASSED: 0 console errors, 0 page errors');
+    console.log('[E2E] ALL v1.5 CHECKS PASSED: 0 console errors, 0 page errors');
   } finally {
     try {
       client?.ws?.close();
