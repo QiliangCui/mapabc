@@ -5,6 +5,7 @@ export const PRESET_REGIONS = [
     badge: 'US',
     color: '#F97316',
     tagline: 'Eagles, bison, and forest bears',
+    aliases: ['usa', 'us', 'america', 'united states of america'],
     bounds: [[25.0, -124.8], [49.0, -67.0]],
     center: [38.0, -96.5],
     zoom: 4
@@ -15,6 +16,7 @@ export const PRESET_REGIONS = [
     badge: 'FL',
     color: '#FB7185',
     tagline: 'Alligators, manatees, and sunny beaches',
+    aliases: ['fl', 'sunshine state'],
     bounds: [[24.45, -87.7], [31.05, -79.95]],
     center: [27.8, -83.5],
     zoom: 6,
@@ -34,6 +36,7 @@ export const PRESET_REGIONS = [
     badge: 'WA',
     color: '#10B981',
     tagline: 'Orcas, bald eagles, and misty forests',
+    aliases: ['wa', 'washington state'],
     bounds: [[45.5, -124.85], [49.05, -116.85]],
     center: [47.3, -120.7],
     zoom: 6,
@@ -44,6 +47,32 @@ export const PRESET_REGIONS = [
       [46.95, -124.16], [47.82, -124.55], [48.38, -124.72], [48.14, -123.45],
       [48.18, -122.76], [47.45, -122.40], [48.05, -122.35], [48.75, -122.52],
       [49.00, -122.75], [49.00, -123.32]
+    ]
+  },
+  {
+    id: 'amazon-forest',
+    name: 'Amazon Forest',
+    badge: 'AMZ',
+    color: '#16A34A',
+    tagline: 'Jaguars, sloths, toucans, and river dolphins',
+    aliases: [
+      'amazon',
+      'amazon forest',
+      'amazon rainforest',
+      'amazon rain forest',
+      'amazon jungle',
+      'amazon basin',
+      'amazonia',
+      'amazon forest area'
+    ],
+    bounds: [[-14.5, -76.0], [5.0, -48.5]],
+    center: [-4.5, -62.5],
+    zoom: 5,
+    boundaryPolygon: [
+      [4.5, -64.0], [4.2, -59.5], [2.2, -52.5], [0.8, -49.2],
+      [-1.5, -49.0], [-4.5, -50.2], [-8.5, -52.0], [-12.5, -56.5],
+      [-13.8, -62.5], [-13.5, -68.5], [-11.0, -73.5], [-6.5, -75.4],
+      [-2.0, -75.2], [1.5, -72.8], [3.5, -68.5], [4.5, -64.0]
     ]
   },
   {
@@ -180,6 +209,35 @@ export const PRESET_REGIONS = [
 
 export function getRegionById(id) {
   return PRESET_REGIONS.find((region) => region.id === id) || PRESET_REGIONS[0];
+}
+
+function normalizePlaceQuery(value) {
+  return String(value || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .replace(/^the\s+/, '');
+}
+
+export function findMatchingPresetRegion(query) {
+  const normalized = normalizePlaceQuery(query);
+  if (!normalized) return null;
+
+  for (const region of PRESET_REGIONS) {
+    const candidates = [
+      region.name,
+      region.id,
+      region.badge,
+      ...(Array.isArray(region.aliases) ? region.aliases : [])
+    ];
+    for (const candidate of candidates) {
+      if (normalizePlaceQuery(candidate) === normalized) {
+        return region;
+      }
+    }
+  }
+  return null;
 }
 
 // Simplified continent and major island polygons [lng, lat] for pastel offline SVG map.

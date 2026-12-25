@@ -3,17 +3,24 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { PRESET_REGIONS, projectLatLngToViewport } from '../src/regions.js';
+import {
+  PRESET_REGIONS,
+  findMatchingPresetRegion,
+  projectLatLngToViewport
+} from '../src/regions.js';
 import { REGION_ANIMALS, getBackupAnimalsForRegion, getBackupAnimalsNearBounds } from '../src/animalsData.js';
 import {
+  compareByPopularity,
   discoverAnimalsForRegion,
   discoverMoreAnimalsForBounds,
+  isDolphinAnimal,
   isKidFriendlyName,
   isSafeHttpsUrl,
   normalizeInatResponse,
   normalizeNominatimResult,
   normalizeWikiSummary,
-  selectRoundAnimals
+  selectRoundAnimals,
+  sortAnimalsByPopularity
 } from '../src/animalDiscovery.js';
 import {
   MAX_ANIMALS,
@@ -43,6 +50,7 @@ const EXPECTED_REGIONS = [
   'United States',
   'Florida',
   'Washington',
+  'Amazon Forest',
   'China',
   'North America',
   'South America',
@@ -58,11 +66,12 @@ const EXPECTED_REGIONS = [
   'Kenya'
 ];
 
-test('all 16 preset regions exist with valid bounds and >= 20 unique animals inside bounds', () => {
-  assert.equal(PRESET_REGIONS.length, 16);
+test('all 17 preset regions exist with valid bounds and >= 20 unique animals inside bounds', () => {
+  assert.equal(PRESET_REGIONS.length, 17);
   assert.equal(PRESET_REGIONS[0].name, 'United States');
   assert.equal(PRESET_REGIONS[1].name, 'Florida');
   assert.equal(PRESET_REGIONS[2].name, 'Washington');
+  assert.equal(PRESET_REGIONS[3].name, 'Amazon Forest');
   const names = PRESET_REGIONS.map((r) => r.name);
   for (const expected of EXPECTED_REGIONS) {
     assert.ok(names.includes(expected), `Missing preset region: ${expected}`);
@@ -514,4 +523,215 @@ test('v1.4 discoverMoreAnimalsForBounds deduplicates against existing animals an
   for (const added of more) {
     assert.equal(existingNames.has(added.name.toLowerCase()), false);
   }
+});
+
+test('v1.5 Amazon Forest preset, smart search matching, and reading sentence', () => {
+  const amazon = PRESET_REGIONS[3];
+  assert.equal(amazon.id, 'amazon-forest');
+  assert.equal(amazon.badge, 'AMZ');
+  assert.equal(amazon.color, '#16A34A');
+  assert.deepEqual(amazon.bounds, [[-14.5, -76.0], [5.0, -48.5]]);
+  assert.deepEqual(amazon.center, [-4.5, -62.5]);
+  assert.equal(amazon.zoom, 5);
+  assert.ok(Array.isArray(amazon.boundaryPolygon) && amazon.boundaryPolygon.length >= 12);
+
+  assert.equal(findMatchingPresetRegion('amazon forest')?.id, 'amazon-forest');
+  assert.equal(findMatchingPresetRegion('  the  Amazon  Rainforest! ')?.id, 'amazon-forest');
+  assert.equal(findMatchingPresetRegion('AMZ')?.id, 'amazon-forest');
+  assert.equal(findMatchingPresetRegion('usa')?.id, 'united-states');
+  assert.equal(findMatchingPresetRegion('America')?.id, 'united-states');
+  assert.equal(findMatchingPresetRegion('us')?.id, 'united-states');
+  assert.equal(findMatchingPresetRegion('Paris'), null);
+  assert.equal(findMatchingPresetRegion('Yellowstone'), null);
+
+  assert.equal(
+    getReadingSentence({ name: 'Jaguar', category: 'mammal' }, amazon),
+    'Jaguar lives in the Amazon Forest.'
+  );
+
+  const root = path.resolve(import.meta.dirname, '..');
+  const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  assert.ok(indexHtml.includes('Amazon Forest'));
+});
+
+test('v1.5 popularity metadata, live/backup merge, and deterministic selection order', async () => {
+  const usPool = getBackupAnimalsForRegion('united-states');
+  assert.equal(usPool[0].popularity, 10_000_000);
+  assert.equal(usPool[1].popularity, 9_900_000);
+
+  // Far-away bounds (Antarctica ocean/Paris) test custom bounds ranking
+  const parisBounds = [[48.8, 2.3], [48.9, 2.4]];
+  const nearParis = getBackupAnimalsNearBounds(parisBounds);
+  assert.ok(nearParis.some((a) => a.popularity <= 1_000 && a.popularity >= 100));
+
+  const inatSorted = normalizeInatResponse(
+    {
+      results: [
+        {
+          count: 15,
+          taxon: {
+            id: 1,
+            observations_count: 2000,
+            preferred_common_name: 'Red Fox',
+            iconic_taxon_name: 'Mammalia',
+            default_photo: { medium_url: 'https://static.inaturalist.org/photos/1/medium.jpg' }
+          }
+        },
+        {
+          count: 90,
+          taxon: {
+            id: 2,
+            observations_count: 500,
+            preferred_common_name: 'Mallard',
+            iconic_taxon_name: 'Aves',
+            default_photo: { medium_url: 'https://static.inaturalist.org/photos/2/medium.jpg' }
+          }
+        },
+        {
+          count: 0,
+          taxon: {
+            id: 3,
+            observations_count: 400,
+            preferred_common_name: 'Barn Owl',
+            iconic_taxon_name: 'Aves',
+            default_photo: { medium_url: 'https://static.inaturalist.org/photos/3/medium.jpg' }
+          }
+        }
+      ]
+    },
+    [{ lat: 48.85, lng: 2.35 }]
+  );
+  assert.deepEqual(
+    inatSorted.map((a) => a.name),
+    ['Mallard', 'Barn Owl', 'Red Fox']
+  );
+  assert.equal(inatSorted[0].popularity, 90);
+  assert.equal(inatSorted[1].popularity, 40);
+  assert.equal(inatSorted[2].popularity, 15);
+
+  // Merge preserves live photo + curated coordinates + Math.max popularity
+  const merged = selectRoundAnimals({
+    liveAnimals: [
+      {
+        id: 'inat-99',
+        name: 'Kangaroo',
+        category: 'mammal',
+        photoUrl: 'https://static.inaturalist.org/photos/99/medium.jpg',
+        lat: 0,
+        lng: 0,
+        observationCount: 500,
+        popularity: 500
+      }
+    ],
+    backupAnimals: getBackupAnimalsForRegion('australia'),
+    count: 5
+  });
+  assert.deepEqual(
+    merged.map((a) => a.name),
+    ['Dolphin', 'Kangaroo', 'Koala', 'Wombat', 'Platypus']
+  );
+  assert.equal(merged[1].photoUrl, 'https://static.inaturalist.org/photos/99/medium.jpg');
+  assert.equal(merged[1].lat, -25.2);
+  assert.equal(merged[1].popularity, 10_000_000);
+
+  const amazonInit = await discoverAnimalsForRegion(PRESET_REGIONS[3], {
+    offlineOnly: true,
+    count: 6
+  });
+  assert.deepEqual(
+    amazonInit.animals.map((a) => a.name),
+    ['River Dolphin', 'Jaguar', 'Sloth', 'Toucan', 'Macaw', 'Capybara']
+  );
+
+  const usInit = await discoverAnimalsForRegion(PRESET_REGIONS[0], {
+    offlineOnly: true,
+    count: 4
+  });
+  assert.deepEqual(
+    usInit.animals.map((a) => a.name),
+    ['Dolphin', 'Bald Eagle', 'Bison', 'Grizzly Bear']
+  );
+
+  // New Animals / zoom-in picks next most popular unseen animals strictly in popularity order
+  const amazonMore = await discoverMoreAnimalsForBounds(PRESET_REGIONS[3].bounds, {
+    existingAnimals: amazonInit.animals,
+    region: PRESET_REGIONS[3],
+    count: 3,
+    offlineOnly: true
+  });
+  assert.deepEqual(
+    amazonMore.map((a) => a.name),
+    ['Anaconda', 'Piranha', 'Monkey']
+  );
+
+  const sortedCustom = sortAnimalsByPopularity([
+    { name: 'B', popularity: 100, observationCount: 10 },
+    { name: 'A', popularity: 100, observationCount: 10 },
+    { name: 'C', popularity: 200, observationCount: 1 }
+  ]);
+  assert.deepEqual(
+    sortedCustom.map((a) => a.name),
+    ['C', 'A', 'B']
+  );
+  assert.ok(compareByPopularity({ name: 'A', popularity: 2 }, { name: 'B', popularity: 1 }) < 0);
+});
+
+test('v1.5 AC-37 dolphin high priority and non-promotion on borrowed fallbacks', async () => {
+  assert.equal(isDolphinAnimal({ name: 'Dolphin' }), true);
+  assert.equal(isDolphinAnimal({ name: 'River Dolphin' }), true);
+  assert.equal(isDolphinAnimal({ name: 'Bottlenose Dolphin' }), true);
+  assert.equal(isDolphinAnimal({ name: 'Spinner Dolphin' }), true);
+  assert.equal(isDolphinAnimal({ name: 'Dolphin', isBorrowedFallback: true }), false);
+  assert.equal(isDolphinAnimal({ name: 'Panda' }), false);
+
+  // Even a low-count live iNaturalist dolphin ranks #1 ahead of high-count animals
+  const liveDolphinFirst = normalizeInatResponse(
+    {
+      results: [
+        {
+          count: 5000,
+          taxon: {
+            id: 1,
+            preferred_common_name: 'Red Fox',
+            iconic_taxon_name: 'Mammalia',
+            default_photo: { medium_url: 'https://static.inaturalist.org/photos/1/medium.jpg' }
+          }
+        },
+        {
+          count: 2,
+          taxon: {
+            id: 2,
+            preferred_common_name: 'Spinner Dolphin',
+            iconic_taxon_name: 'Mammalia',
+            default_photo: { medium_url: 'https://static.inaturalist.org/photos/2/medium.jpg' }
+          }
+        }
+      ]
+    },
+    [{ lat: 20, lng: -156 }]
+  );
+  assert.equal(liveDolphinFirst[0].name, 'Spinner Dolphin');
+
+  // Florida starts with Dolphin at #0
+  const flInit = await discoverAnimalsForRegion(PRESET_REGIONS[1], {
+    offlineOnly: true,
+    count: 4
+  });
+  assert.equal(flInit.animals[0].name, 'Dolphin');
+
+  // Non-dolphin regions do not inject hardcoded Dolphin
+  for (const id of ['washington', 'canada', 'kenya', 'antarctica']) {
+    assert.equal(
+      REGION_ANIMALS[id].some((a) => /\bdolphin\b/i.test(a.name)),
+      false,
+      `Unexpected Dolphin in ${id}`
+    );
+  }
+
+  // Borrowed fallback dolphin in landlocked custom bounds is not promoted
+  const sortedWithBorrowed = sortAnimalsByPopularity([
+    { name: 'Red Fox', popularity: 5000 },
+    { name: 'Dolphin', popularity: 1000, isBorrowedFallback: true }
+  ]);
+  assert.equal(sortedWithBorrowed[0].name, 'Red Fox');
 });

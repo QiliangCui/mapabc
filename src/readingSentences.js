@@ -216,6 +216,9 @@ export function getReadingSentence(animal, region) {
   if (region?.id === 'washington' && name === 'Orca') {
     return 'Orca swims near Washington.';
   }
+  if (region?.id === 'amazon-forest' && name === 'Jaguar') {
+    return 'Jaguar lives in the Amazon Forest.';
+  }
 
   if (Object.prototype.hasOwnProperty.call(ANIMAL_SENTENCES, name)) {
     return ANIMAL_SENTENCES[name];

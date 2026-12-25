@@ -62,6 +62,24 @@ function extractWikiTitle(wikipediaUrl) {
   }
 }
 
+export function isDolphinAnimal(animal) {
+  return Boolean(/\bdolphin\b/i.test(String(animal?.name || '')) && !animal?.isBorrowedFallback);
+}
+
+export function compareByPopularity(a, b) {
+  const dolphinDiff = Number(isDolphinAnimal(b)) - Number(isDolphinAnimal(a));
+  if (dolphinDiff !== 0) return dolphinDiff;
+  const popDiff = (Number(b?.popularity) || 0) - (Number(a?.popularity) || 0);
+  if (popDiff !== 0) return popDiff;
+  const obsDiff = (Number(b?.observationCount) || 0) - (Number(a?.observationCount) || 0);
+  if (obsDiff !== 0) return obsDiff;
+  return String(a?.name || '').localeCompare(String(b?.name || ''));
+}
+
+export function sortAnimalsByPopularity(animals) {
+  return [...(animals || [])].sort(compareByPopularity);
+}
+
 export function normalizeInatResponse(payload, habitatAnchors = []) {
   const results = Array.isArray(payload?.results) ? payload.results : [];
   const normalized = [];
@@ -94,6 +112,11 @@ export function normalizeInatResponse(payload, habitatAnchors = []) {
       .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
       .join(' ');
 
+    const observationCount = Math.max(0, Number(item?.count) || 0);
+    const globalObservationCount = Math.max(0, Number(taxon?.observations_count) || 0);
+    const popularity =
+      observationCount > 0 ? observationCount : Math.round(globalObservationCount * 0.1);
+
     normalized.push({
       id: `inat-${taxon.id || key}`,
       name: titleCaseName,
@@ -102,11 +125,13 @@ export function normalizeInatResponse(payload, habitatAnchors = []) {
       photoUrl,
       lat: anchor.lat,
       lng: anchor.lng,
+      observationCount,
+      popularity,
       source: 'inaturalist'
     });
   }
 
-  return normalized;
+  return sortAnimalsByPopularity(normalized);
 }
 
 export function normalizeWikiSummary(payload) {
@@ -178,82 +203,67 @@ export function normalizeNominatimResult(results) {
   };
 }
 
-function shuffleWithRng(list, rng = Math.random) {
-  const arr = [...list];
-  for (let i = arr.length - 1; i > 0; i -= 1) {
-    const j = Math.floor(rng() * (i + 1));
-    [arr[i], arr[j]] = [arr[j], arr[i]];
-  }
-  return arr;
-}
-
 export function selectRoundAnimals({
   liveAnimals = [],
   backupAnimals = [],
   avoidNames = [],
-  count = 10,
-  rng = Math.random
+  count = 10
 }) {
   const avoidSet = new Set(avoidNames.map((n) => compactGuess(n)));
   const byKey = new Map();
 
-  // Combine backup and live pools, preferring live photos when names match.
-  const combined = [...shuffleWithRng(liveAnimals, rng), ...shuffleWithRng(backupAnimals, rng)];
-  for (const animal of combined) {
+  for (const animal of backupAnimals) {
+    const key = compactGuess(animal.name);
+    if (!key) continue;
+    if (!byKey.has(key)) {
+      byKey.set(key, {
+        ...animal,
+        observationCount: Number(animal.observationCount) || 0,
+        popularity: Number(animal.popularity) || 0,
+        matched: false
+      });
+    }
+  }
+
+  for (const animal of liveAnimals) {
     const key = compactGuess(animal.name);
     if (!key) continue;
     const existing = byKey.get(key);
     if (!existing) {
-      byKey.set(key, { ...animal, matched: false });
-    } else if (!existing.photoUrl && animal.photoUrl) {
+      byKey.set(key, {
+        ...animal,
+        observationCount: Number(animal.observationCount) || 0,
+        popularity: Number(animal.popularity) || 0,
+        matched: false
+      });
+    } else {
       byKey.set(key, {
         ...existing,
-        photoUrl: animal.photoUrl,
-        source: animal.source || existing.source
+        photoUrl: animal.photoUrl || existing.photoUrl,
+        wikiTitle: existing.wikiTitle || animal.wikiTitle,
+        observationCount: Math.max(
+          Number(existing.observationCount) || 0,
+          Number(animal.observationCount) || 0
+        ),
+        popularity: Math.max(
+          Number(existing.popularity) || 0,
+          Number(animal.popularity) || 0
+        ),
+        isBorrowedFallback: Boolean(existing.isBorrowedFallback && animal.isBorrowedFallback),
+        source: animal.photoUrl ? animal.source || existing.source : existing.source
       });
     }
   }
 
   const allCandidates = Array.from(byKey.values());
-  const freshPool = allCandidates.filter((a) => !avoidSet.has(compactGuess(a.name)));
-  const fallbackPool = allCandidates.filter((a) => avoidSet.has(compactGuess(a.name)));
+  const freshPool = sortAnimalsByPopularity(
+    allCandidates.filter((a) => !avoidSet.has(compactGuess(a.name)))
+  );
+  const fallbackPool = sortAnimalsByPopularity(
+    allCandidates.filter((a) => avoidSet.has(compactGuess(a.name)))
+  );
 
-  const chosen = [];
-  const chosenKeys = new Set();
-  const categories = ['mammal', 'bird', 'sea', 'reptile'];
-  const catCap = Math.max(3, Math.ceil(count * 0.35));
-
-  const pickFromPool = (pool) => {
-    for (const cat of categories) {
-      for (const item of pool) {
-        if (chosen.length >= count) break;
-        const key = normalizeGuess(item.name);
-        if (item.category === cat && !chosenKeys.has(key)) {
-          const catCount = chosen.filter((c) => c.category === cat).length;
-          if (catCount < catCap) {
-            chosen.push(item);
-            chosenKeys.add(key);
-          }
-        }
-      }
-    }
-
-    for (const item of pool) {
-      if (chosen.length >= count) break;
-      const key = normalizeGuess(item.name);
-      if (!chosenKeys.has(key)) {
-        chosen.push(item);
-        chosenKeys.add(key);
-      }
-    }
-  };
-
-  pickFromPool(freshPool);
-  if (chosen.length < count) {
-    pickFromPool(fallbackPool);
-  }
-
-  return chosen.slice(0, count);
+  return [...freshPool, ...fallbackPool].slice(0, count);
 }
 
 async function fetchJsonWithTimeout(url, timeoutMs, fetchImpl = fetch) {
@@ -389,27 +399,42 @@ export async function discoverMoreAnimalsForBounds(bounds, options = {}) {
   }
 
   const existingKeys = new Set(existingAnimals.map((a) => compactGuess(a.name)));
-  const nearBackup = getBackupAnimalsNearBounds(bounds);
-  const regionBackup =
-    options.region && !options.region.isCustom
-      ? getBackupAnimalsForRegion(options.region.id)
-      : [];
+  const hasPresetRegion = Boolean(options.region && !options.region.isCustom);
+  const regionBackup = hasPresetRegion
+    ? getBackupAnimalsForRegion(options.region.id)
+    : [];
 
   const backupMap = new Map();
-  for (const animal of [...nearBackup, ...regionBackup]) {
+  for (const animal of regionBackup) {
     const key = compactGuess(animal.name);
     if (!key || existingKeys.has(key) || backupMap.has(key)) continue;
     backupMap.set(key, animal);
+  }
+
+  let nearBackup = [];
+  if (!hasPresetRegion || backupMap.size < count) {
+    nearBackup = getBackupAnimalsNearBounds(bounds);
+    for (const animal of nearBackup) {
+      const key = compactGuess(animal.name);
+      if (!key || existingKeys.has(key) || backupMap.has(key)) continue;
+      backupMap.set(key, animal);
+    }
   }
   const unusedBackup = Array.from(backupMap.values());
 
   let unusedLive = [];
   if (!options.offlineOnly) {
+    const anchors =
+      unusedBackup.length > 0
+        ? unusedBackup
+        : nearBackup.length > 0
+          ? nearBackup
+          : getBackupAnimalsNearBounds(bounds);
     const live = await fetchInatSpecies(bounds, {
       fetchImpl: options.fetchImpl,
       timeoutMs: options.inatTimeoutMs ?? 2200,
       perPage: 60,
-      habitatAnchors: unusedBackup.length > 0 ? unusedBackup : nearBackup
+      habitatAnchors: anchors
     });
     unusedLive = live.filter((a) => !existingKeys.has(compactGuess(a.name)));
   }

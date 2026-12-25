@@ -3,8 +3,17 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { PRESET_REGIONS, getRegionById, projectLatLngToViewport } from '../src/regions.js';
-import { getBackupAnimalsForRegion } from '../src/animalsData.js';
+import {
+  PRESET_REGIONS,
+  findMatchingPresetRegion,
+  getRegionById,
+  projectLatLngToViewport
+} from '../src/regions.js';
+import {
+  REGION_ANIMALS,
+  getBackupAnimalsForRegion,
+  getBackupAnimalsNearBounds
+} from '../src/animalsData.js';
 import {
   MAX_ANIMALS,
   MIN_ANIMALS,
@@ -15,13 +24,17 @@ import {
   solveCardLayout
 } from '../src/layoutSolver.js';
 import {
+  compareByPopularity,
   discoverAnimalsForRegion,
   discoverMoreAnimalsForBounds,
   geocodePlace,
+  isDolphinAnimal,
   isKidFriendlyName,
   normalizeInatResponse,
   normalizeNominatimResult,
-  normalizeWikiSummary
+  normalizeWikiSummary,
+  selectRoundAnimals,
+  sortAnimalsByPopularity
 } from '../src/animalDiscovery.js';
 import {
   compactGuess,
@@ -45,15 +58,17 @@ import {
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 
-test('all 16 preset regions (including Florida & Washington) have >= 20 animals inside bounds', () => {
-  assert.equal(PRESET_REGIONS.length, 16);
+test('all 17 preset regions (including Florida, Washington, Amazon Forest) have >= 20 animals inside bounds', () => {
+  assert.equal(PRESET_REGIONS.length, 17);
   assert.equal(PRESET_REGIONS[0].id, 'united-states');
   assert.equal(PRESET_REGIONS[1].id, 'florida');
   assert.equal(PRESET_REGIONS[2].id, 'washington');
+  assert.equal(PRESET_REGIONS[3].id, 'amazon-forest');
 
   for (const region of PRESET_REGIONS) {
     const pool = getBackupAnimalsForRegion(region.id);
-    const minPool = region.id === 'florida' || region.id === 'washington' ? 22 : 20;
+    const minPool =
+      region.id === 'florida' || region.id === 'washington' || region.id === 'amazon-forest' ? 22 : 20;
     assert.ok(pool.length >= minPool, `${region.id} has only ${pool.length} animals (expected >= ${minPool})`);
 
     const categories = new Set();
@@ -70,6 +85,7 @@ test('all 16 preset regions (including Florida & Washington) have >= 20 animals 
 
   assert.ok(PRESET_REGIONS[1].boundaryPolygon.length >= 20);
   assert.ok(PRESET_REGIONS[2].boundaryPolygon.length >= 18);
+  assert.ok(PRESET_REGIONS[3].boundaryPolygon.length >= 12);
   assert.equal(getRegionById('nonexistent-id').id, 'united-states');
 });
 
@@ -474,6 +490,90 @@ test('v1.4 dynamic target counts, dense card sizing, 20-card zero-overlap solver
   for (const item of expanded) {
     assert.equal(initialSet.has(compactGuess(item.name)), false);
   }
+});
+
+test('v1.5 Amazon Forest, smart preset search, popularity sorting, and AC-37 dolphin high priority', async () => {
+  const amazon = PRESET_REGIONS[3];
+  assert.equal(amazon.id, 'amazon-forest');
+  assert.equal(amazon.badge, 'AMZ');
+  assert.equal(amazon.color, '#16A34A');
+  assert.deepEqual(amazon.bounds, [[-14.5, -76.0], [5.0, -48.5]]);
+  assert.deepEqual(amazon.center, [-4.5, -62.5]);
+  assert.equal(amazon.zoom, 5);
+  assert.equal(getReadingSentence({ name: 'Jaguar' }, amazon), 'Jaguar lives in the Amazon Forest.');
+
+  for (const q of ['amazon forest', 'Amazon Rainforest', 'the amazon jungle', 'AMZ', 'amazonia']) {
+    assert.equal(findMatchingPresetRegion(q)?.id, 'amazon-forest', `Failed alias: ${q}`);
+  }
+  assert.equal(findMatchingPresetRegion('usa')?.id, 'united-states');
+  assert.equal(findMatchingPresetRegion('Paris'), null);
+  assert.equal(findMatchingPresetRegion('Yellowstone'), null);
+
+  // Popularity scores & deterministic sorting
+  const amzPool = getBackupAnimalsForRegion('amazon-forest');
+  assert.equal(amzPool[0].popularity, 10_000_000);
+  assert.equal(amzPool[1].popularity, 9_900_000);
+
+  const farFallback = getBackupAnimalsNearBounds([[48.8, 2.3], [48.9, 2.4]]);
+  const borrowed = farFallback.filter((a) => a.isBorrowedFallback);
+  assert.ok(borrowed.length > 0);
+  assert.ok(borrowed.every((a) => a.popularity <= 1_000 && a.popularity >= 100 && !isDolphinAnimal(a)));
+
+  // Live iNaturalist low-count dolphin outranks high-count non-dolphin
+  const inat = normalizeInatResponse(
+    {
+      results: [
+        {
+          count: 800,
+          taxon: {
+            id: 1,
+            preferred_common_name: 'Red Fox',
+            iconic_taxon_name: 'Mammalia',
+            default_photo: { medium_url: 'https://static.inaturalist.org/photos/1/medium.jpg' }
+          }
+        },
+        {
+          count: 3,
+          taxon: {
+            id: 2,
+            preferred_common_name: 'Spinner Dolphin',
+            iconic_taxon_name: 'Mammalia',
+            default_photo: { medium_url: 'https://static.inaturalist.org/photos/2/medium.jpg' }
+          }
+        }
+      ]
+    },
+    [{ lat: 27.6, lng: -82.8 }]
+  );
+  assert.deepEqual(inat.map((a) => a.name), ['Spinner Dolphin', 'Red Fox']);
+
+  // Top deterministic orders with Dolphin #0 in dolphin areas
+  const us = await discoverAnimalsForRegion(PRESET_REGIONS[0], { offlineOnly: true, count: 4 });
+  assert.deepEqual(us.animals.map((a) => a.name), ['Dolphin', 'Bald Eagle', 'Bison', 'Grizzly Bear']);
+
+  const aus = await discoverAnimalsForRegion(getRegionById('australia'), { offlineOnly: true, count: 5 });
+  assert.deepEqual(aus.animals.map((a) => a.name), ['Dolphin', 'Kangaroo', 'Koala', 'Wombat', 'Platypus']);
+
+  const amz = await discoverAnimalsForRegion(amazon, { offlineOnly: true, count: 5 });
+  assert.deepEqual(amz.animals.map((a) => a.name), ['River Dolphin', 'Jaguar', 'Sloth', 'Toucan', 'Macaw']);
+
+  // Coastal pools have Dolphin inside bounds; non-dolphin pools stay clean
+  for (const coastalId of ['united-states', 'north-america', 'europe', 'africa', 'asia']) {
+    assert.ok(REGION_ANIMALS[coastalId].some((a) => a.name === 'Dolphin'), `Missing Dolphin in ${coastalId}`);
+  }
+  for (const nonDolphinId of ['antarctica', 'canada', 'washington', 'kenya']) {
+    assert.equal(REGION_ANIMALS[nonDolphinId].some((a) => /\bdolphin\b/i.test(a.name)), false);
+  }
+
+  // avoidNames in selectRoundAnimals advances to next unseen popular animals
+  const nextAmz = selectRoundAnimals({
+    backupAnimals: amzPool,
+    avoidNames: amz.animals.map((a) => a.name),
+    count: 3
+  });
+  assert.deepEqual(nextAmz.map((a) => a.name), ['Capybara', 'Anaconda', 'Piranha']);
+  assert.ok(compareByPopularity({ name: 'Dolphin' }, { name: 'Lion', popularity: 999999 }) < 0);
+  assert.equal(sortAnimalsByPopularity([{ name: 'Dolphin', isBorrowedFallback: true }, { name: 'Fox', popularity: 500 }])[0].name, 'Fox');
 });
 
 test('static hygiene: relative paths, no XSS sinks, and no forbidden headers', () => {

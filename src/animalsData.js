@@ -35,7 +35,8 @@ export const REGION_ANIMALS = {
     makeAnimal('Bobcat', 'mammal', 'Bobcat', 35.4, -83.2),
     makeAnimal('Sea Turtle', 'reptile', 'Green_sea_turtle', 25.4, -80.3),
     makeAnimal('Wild Turkey', 'bird', 'Wild_turkey', 37.8, -84.5),
-    makeAnimal('Black Bear', 'mammal', 'American_black_bear', 35.6, -83.5)
+    makeAnimal('Black Bear', 'mammal', 'American_black_bear', 35.6, -83.5),
+    makeAnimal('Dolphin', 'sea', 'Bottlenose_dolphin', 27.6, -82.8)
   ],
 
   florida: [
@@ -88,6 +89,31 @@ export const REGION_ANIMALS = {
     makeAnimal('Crab', 'sea', 'Dungeness_crab', 48.1, -123.0)
   ],
 
+  'amazon-forest': [
+    makeAnimal('Jaguar', 'mammal', 'Jaguar', -3.4, -62.2),
+    makeAnimal('Sloth', 'mammal', 'Three-toed_sloth', -3.1, -60.0),
+    makeAnimal('Toucan', 'bird', 'Toco_toucan', -5.8, -56.4),
+    makeAnimal('Macaw', 'bird', 'Scarlet_macaw', -9.6, -69.4),
+    makeAnimal('Capybara', 'mammal', 'Capybara', -6.2, -58.4),
+    makeAnimal('Anaconda', 'reptile', 'Green_anaconda', -2.4, -65.8),
+    makeAnimal('River Dolphin', 'sea', 'Amazon_river_dolphin', -3.5, -64.7),
+    makeAnimal('Piranha', 'sea', 'Red-bellied_piranha', -4.8, -55.2),
+    makeAnimal('Monkey', 'mammal', 'Howler_monkey', 1.6, -69.8),
+    makeAnimal('Tree Frog', 'reptile', 'Poison_dart_frog', 0.9, -73.2),
+    makeAnimal('Giant Otter', 'sea', 'Giant_otter', -5.5, -66.8),
+    makeAnimal('Caiman', 'reptile', 'Spectacled_caiman', -8.4, -63.2),
+    makeAnimal('Tapir', 'mammal', 'South_American_tapir', -9.8, -61.5),
+    makeAnimal('Anteater', 'mammal', 'Giant_anteater', -11.2, -54.8),
+    makeAnimal('Harpy Eagle', 'bird', 'Harpy_eagle', 2.4, -60.5),
+    makeAnimal('Iguana', 'reptile', 'Green_iguana', 1.2, -53.4),
+    makeAnimal('Ocelot', 'mammal', 'Ocelot', -7.8, -68.5),
+    makeAnimal('Armadillo', 'mammal', 'Giant_armadillo', -12.1, -59.2),
+    makeAnimal('Coati', 'mammal', 'South_American_coati', -10.4, -65.4),
+    makeAnimal('Tamarin', 'mammal', 'Emperor_tamarin', -10.8, -70.8),
+    makeAnimal('Ibis', 'bird', 'Scarlet_ibis', 2.8, -51.2),
+    makeAnimal('Kingfisher', 'bird', 'Ringed_kingfisher', -1.9, -53.8)
+  ],
+
   china: [
     makeAnimal('Panda', 'mammal', 'Giant_panda', 31.1, 103.5),
     makeAnimal('Red Panda', 'mammal', 'Red_panda', 27.9, 99.6),
@@ -135,7 +161,8 @@ export const REGION_ANIMALS = {
     makeAnimal('Flamingo', 'bird', 'American_flamingo', 21.4, -88.2),
     makeAnimal('Skunk', 'mammal', 'Striped_skunk', 41.5, -91.5),
     makeAnimal('Manatee', 'sea', 'West_Indian_manatee', 26.5, -81.8),
-    makeAnimal('Pelican', 'bird', 'Brown_pelican', 25.0, -110.5)
+    makeAnimal('Pelican', 'bird', 'Brown_pelican', 25.0, -110.5),
+    makeAnimal('Dolphin', 'sea', 'Bottlenose_dolphin', 26.8, -81.9)
   ],
 
   'south-america': [
@@ -185,7 +212,8 @@ export const REGION_ANIMALS = {
     makeAnimal('Hornbill', 'bird', 'Great_hornbill', 12.4, 99.8),
     makeAnimal('Tapir', 'mammal', 'Malayan_tapir', 2.5, 103.0),
     makeAnimal('Seal', 'sea', 'Baikal_seal', 53.5, 108.2),
-    makeAnimal('Dugong', 'sea', 'Dugong', 9.5, 124.2)
+    makeAnimal('Dugong', 'sea', 'Dugong', 9.5, 124.2),
+    makeAnimal('Dolphin', 'sea', 'Bottlenose_dolphin', 12.5, 121.0)
   ],
 
   africa: [
@@ -210,7 +238,8 @@ export const REGION_ANIMALS = {
     makeAnimal('Baboon', 'mammal', 'Olive_baboon', 11.4, 15.8),
     makeAnimal('Penguin', 'bird', 'African_penguin', -34.1, 18.5),
     makeAnimal('Gazelle', 'mammal', 'Thomson%27s_gazelle', -3.2, 36.4),
-    makeAnimal('Chameleon', 'reptile', 'Panther_chameleon', -15.5, 49.6)
+    makeAnimal('Chameleon', 'reptile', 'Panther_chameleon', -15.5, 49.6),
+    makeAnimal('Dolphin', 'sea', 'Bottlenose_dolphin', -33.5, 25.6)
   ],
 
   europe: [
@@ -235,7 +264,8 @@ export const REGION_ANIMALS = {
     makeAnimal('Robin', 'bird', 'European_robin', 50.8, 4.2),
     makeAnimal('Eagle', 'bird', 'Golden_eagle', 46.8, 11.4),
     makeAnimal('Rabbit', 'mammal', 'European_rabbit', 40.2, -3.8),
-    makeAnimal('Pelican', 'bird', 'Great_white_pelican', 45.1, 29.2)
+    makeAnimal('Pelican', 'bird', 'Great_white_pelican', 45.1, 29.2),
+    makeAnimal('Dolphin', 'sea', 'Bottlenose_dolphin', 38.5, 14.5)
   ],
 
   australia: [
@@ -416,10 +446,11 @@ export const REGION_ANIMALS = {
 
 export function getBackupAnimalsForRegion(regionId) {
   const pool = REGION_ANIMALS[regionId];
-  if (pool && pool.length > 0) {
-    return pool.map((animal) => ({ ...animal }));
-  }
-  return REGION_ANIMALS['united-states'].map((animal) => ({ ...animal }));
+  const chosen = pool && pool.length > 0 ? pool : REGION_ANIMALS['united-states'];
+  return chosen.map((animal, index) => ({
+    ...animal,
+    popularity: Math.max(100_000, 10_000_000 - index * 100_000)
+  }));
 }
 
 export function getBackupAnimalsNearBounds(bounds) {
@@ -440,7 +471,11 @@ export function getBackupAnimalsNearBounds(bounds) {
         !seen.has(animal.name.toLowerCase())
       ) {
         seen.add(animal.name.toLowerCase());
-        inside.push({ ...animal });
+        const idx = inside.length;
+        inside.push({
+          ...animal,
+          popularity: Math.max(10_000, 50_000 - idx * 1_000)
+        });
       }
     }
   }
@@ -464,6 +499,7 @@ export function getBackupAnimalsNearBounds(bounds) {
   all.sort((a, b) => a.dist - b.dist);
 
   const combined = [...inside];
+  let fallbackIdx = 0;
   for (const entry of all) {
     if (combined.length >= 22) break;
     // Place borrowed fallback animals neatly inside the custom place bounds.
@@ -476,8 +512,11 @@ export function getBackupAnimalsNearBounds(bounds) {
     combined.push({
       ...entry.animal,
       lat: Number(lat.toFixed(4)),
-      lng: Number(lng.toFixed(4))
+      lng: Number(lng.toFixed(4)),
+      popularity: Math.max(100, 1_000 - fallbackIdx * 20),
+      isBorrowedFallback: true
     });
+    fallbackIdx += 1;
   }
   return combined;
 }
