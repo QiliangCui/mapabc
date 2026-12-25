@@ -384,8 +384,19 @@ async function main() {
     await client.screenshot('01_initial_lights_dimmed.png');
     console.log(`[E2E] 01_initial_lights_dimmed verified: ${initialSnap.bulbCount} bulbs, ${initialSnap.streetTiles} Esri Street tiles, 0 overlaps`);
 
-    // 1b. v1.3 Card-Click Spelling on unmatched card + sequential .spell-letter.is-speaking + cancellation + ABC/abc toggle
+    // 1b. v1.3 / v1.3.1 Card-Click Spelling on unmatched card + lowercase TTS letter utterances + cancellation + ABC/abc toggle
     const names = initialSnap.boxes.map((b) => b.ariaLabel);
+    await client.eval(`(() => {
+      window.__spokenUtterances = [];
+      if (window.speechSynthesis && !window.__speechSpyInstalled) {
+        window.__speechSpyInstalled = true;
+        const origSpeak = window.speechSynthesis.speak.bind(window.speechSynthesis);
+        window.speechSynthesis.speak = (utter) => {
+          window.__spokenUtterances.push(String(utter?.text || ''));
+          return origSpeak(utter);
+        };
+      }
+    })()`);
     await client.eval('document.querySelectorAll(".animal-card")[0].click()');
     const seenSpellIndices = new Set();
     let capturedSpelling = false;
@@ -415,6 +426,16 @@ async function main() {
     assert.ok(seenSpellIndices.size >= 3, `Expected sequential spelling letter highlights, saw: ${[...seenSpellIndices]}`);
     if (!capturedSpelling) {
       await client.screenshot('02_card_click_spelling_highlight.png');
+    }
+
+    const spokenUtterances = await client.eval('window.__spokenUtterances || []');
+    if (spokenUtterances.length > 0) {
+      assert.equal(spokenUtterances[0], names[0]);
+      const letterUtterances = spokenUtterances.slice(1);
+      assert.ok(letterUtterances.length >= 3, `Expected spoken letter utterances, got ${JSON.stringify(spokenUtterances)}`);
+      for (const u of letterUtterances) {
+        assert.match(u, /^[a-z]$/, `Expected lowercase letter TTS utterance without "capital", got "${u}"`);
+      }
     }
 
     // Cancellation: click card 0 then quickly click card 1 -> must switch cleanly to card 1 with 0 stale card 0 letters

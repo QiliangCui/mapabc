@@ -364,30 +364,33 @@ test('v1.2 perimeter twinkling lights, CSS animations, reduced-motion, and Enter
   assert.ok(mainJs.includes('elements.completionModal.hidden'));
 });
 
-test('v1.3 buildSpellingSteps, formatSpelledName, and speakWordWithSpelling playback/cancellation', async () => {
+test('v1.3.1 buildSpellingSteps emits lowercase TTS letters, formatSpelledName, and speakWordWithSpelling', async () => {
   const single = buildSpellingSteps('Panda');
   assert.equal(single.length, 6);
   assert.deepEqual(single[0], { kind: 'word', text: 'Panda' });
   assert.deepEqual(single.slice(1), [
-    { kind: 'letter', text: 'P', letterIndex: 0, wordPauseBefore: false },
-    { kind: 'letter', text: 'A', letterIndex: 1, wordPauseBefore: false },
-    { kind: 'letter', text: 'N', letterIndex: 2, wordPauseBefore: false },
-    { kind: 'letter', text: 'D', letterIndex: 3, wordPauseBefore: false },
-    { kind: 'letter', text: 'A', letterIndex: 4, wordPauseBefore: false }
+    { kind: 'letter', text: 'p', letterIndex: 0, wordPauseBefore: false },
+    { kind: 'letter', text: 'a', letterIndex: 1, wordPauseBefore: false },
+    { kind: 'letter', text: 'n', letterIndex: 2, wordPauseBefore: false },
+    { kind: 'letter', text: 'd', letterIndex: 3, wordPauseBefore: false },
+    { kind: 'letter', text: 'a', letterIndex: 4, wordPauseBefore: false }
   ]);
 
   const multi = buildSpellingSteps('Mule Deer');
   assert.equal(multi.length, 9);
-  assert.equal(multi[4].text, 'E');
+  assert.equal(multi[4].text, 'e');
   assert.equal(multi[4].wordPauseBefore, false);
-  assert.equal(multi[5].text, 'D');
+  assert.equal(multi[5].text, 'd');
   assert.equal(multi[5].letterIndex, 4);
   assert.equal(multi[5].wordPauseBefore, true);
 
   const hyphenated = buildSpellingSteps('Red-Fox');
   assert.equal(hyphenated.length, 7);
-  assert.equal(hyphenated[4].text, 'F');
+  assert.equal(hyphenated[4].text, 'f');
   assert.equal(hyphenated[4].wordPauseBefore, true);
+  for (const step of [...single, ...multi, ...hyphenated].filter((s) => s.kind === 'letter')) {
+    assert.match(step.text, /^[a-z]$/);
+  }
 
   assert.equal(formatSpelledName('Mule Deer', 'upper'), 'M-U-L-E  D-E-E-R');
   assert.equal(formatSpelledName('Mule Deer', 'lower'), 'm-u-l-e  d-e-e-r');
@@ -408,7 +411,7 @@ test('v1.3 buildSpellingSteps, formatSpelledName, and speakWordWithSpelling play
     });
   });
 
-  assert.deepEqual(seenSteps, ['word:Yak', 'letter:0:Y', 'letter:1:A', 'letter:2:K']);
+  assert.deepEqual(seenSteps, ['word:Yak', 'letter:0:y', 'letter:1:a', 'letter:2:k']);
   assert.equal(completed, true);
 
   // Cancellation when starting a second card spelling immediately.

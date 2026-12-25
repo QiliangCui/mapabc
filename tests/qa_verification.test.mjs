@@ -349,7 +349,7 @@ test('v1.2 perimeter twinkling lights, CSS animations, reduced-motion, and Enter
   assert.ok(mainJs.includes('elements.completionModal.hidden'));
 });
 
-test('v1.3 buildSpellingSteps, formatSpelledName, and speakWordWithSpelling cancellation', async () => {
+test('v1.3.1 buildSpellingSteps emits lowercase /a-z/, formatSpelledName preserves ABC/abc, and cancellation works', async () => {
   assert.deepEqual(buildSpellingSteps(''), []);
   assert.equal(formatSpelledName(''), '');
 
@@ -357,9 +357,12 @@ test('v1.3 buildSpellingSteps, formatSpelledName, and speakWordWithSpelling canc
   assert.equal(steps[0].kind, 'word');
   assert.equal(steps[0].text, 'Sea Otter');
   assert.equal(steps.length, 1 + 8);
-  assert.equal(steps[4].text, 'O');
+  assert.equal(steps[4].text, 'o');
   assert.equal(steps[4].letterIndex, 3);
   assert.equal(steps[4].wordPauseBefore, true);
+  for (const letterStep of steps.filter((s) => s.kind === 'letter')) {
+    assert.match(letterStep.text, /^[a-z]$/);
+  }
 
   assert.equal(formatSpelledName('Sea Otter', 'upper'), 'S-E-A  O-T-T-E-R');
   assert.equal(formatSpelledName('Sea Otter', 'lower'), 's-e-a  o-t-t-e-r');
@@ -379,7 +382,7 @@ test('v1.3 buildSpellingSteps, formatSpelledName, and speakWordWithSpelling canc
       }
     });
   });
-  assert.deepEqual(events, ['W', 'O', 'W', 'L']);
+  assert.deepEqual(events, ['W', 'o', 'w', 'l']);
   assert.equal(done, true);
 
   // Starting sentence reading cancels active spelling cleanly.

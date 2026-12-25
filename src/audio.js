@@ -16,7 +16,7 @@ export function buildSpellingSteps(name) {
     for (let i = 0; i < word.length; i += 1) {
       steps.push({
         kind: 'letter',
-        text: word[i].toUpperCase(),
+        text: word[i].toLowerCase(),
         letterIndex,
         wordPauseBefore: wordIdx > 0 && i === 0
       });
