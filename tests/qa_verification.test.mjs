@@ -23,7 +23,11 @@ import {
 } from '../src/typingMatcher.js';
 import { createAnimalStickerDataUri, createAnimalStickerSvg } from '../src/stickers.js';
 import { MAP_TILE_PROVIDERS } from '../src/mapView.js';
-import { SoundController } from '../src/audio.js';
+import {
+  SoundController,
+  buildSpellingSteps,
+  formatSpelledName
+} from '../src/audio.js';
 import {
   ANIMAL_SENTENCES,
   getReadingSentence,
@@ -343,6 +347,51 @@ test('v1.2 perimeter twinkling lights, CSS animations, reduced-motion, and Enter
   assert.ok(mainJs.includes('startReadingSentence({ restart: true })'));
   assert.ok(mainJs.includes('elements.mapPickerModal.hidden'));
   assert.ok(mainJs.includes('elements.completionModal.hidden'));
+});
+
+test('v1.3 buildSpellingSteps, formatSpelledName, and speakWordWithSpelling cancellation', async () => {
+  assert.deepEqual(buildSpellingSteps(''), []);
+  assert.equal(formatSpelledName(''), '');
+
+  const steps = buildSpellingSteps('Sea Otter');
+  assert.equal(steps[0].kind, 'word');
+  assert.equal(steps[0].text, 'Sea Otter');
+  assert.equal(steps.length, 1 + 8);
+  assert.equal(steps[4].text, 'O');
+  assert.equal(steps[4].letterIndex, 3);
+  assert.equal(steps[4].wordPauseBefore, true);
+
+  assert.equal(formatSpelledName('Sea Otter', 'upper'), 'S-E-A  O-T-T-E-R');
+  assert.equal(formatSpelledName('Sea Otter', 'lower'), 's-e-a  o-t-t-e-r');
+  assert.equal(formatSpelledName('Nine-Banded', 'upper'), 'N-I-N-E  B-A-N-D-E-D');
+
+  const sound = new SoundController();
+  const events = [];
+  let done = false;
+  await new Promise((resolve) => {
+    sound.speakWordWithSpelling('Owl', {
+      onStepStart(step) {
+        events.push(step.kind === 'word' ? 'W' : step.text);
+      },
+      onComplete(info) {
+        done = !info?.cancelled;
+        resolve();
+      }
+    });
+  });
+  assert.deepEqual(events, ['W', 'O', 'W', 'L']);
+  assert.equal(done, true);
+
+  // Starting sentence reading cancels active spelling cleanly.
+  const outcomes = [];
+  sound.speakWordWithSpelling('Bison', {
+    onComplete(info) {
+      outcomes.push(Boolean(info?.cancelled));
+    }
+  });
+  sound.readSentenceWordByWord(['Bison', 'runs', 'on', 'grass.'], {});
+  sound.stopReading();
+  assert.deepEqual(outcomes, [true]);
 });
 
 test('static hygiene: relative paths, no XSS sinks, and no forbidden headers', () => {

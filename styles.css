@@ -229,6 +229,50 @@ body {
   color: #0369a1;
 }
 
+.typing-hint.is-spelling {
+  color: var(--ink);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px;
+}
+
+.spell-prefix {
+  font-weight: 800;
+  color: #0369a1;
+  margin-right: 4px;
+}
+
+.spell-word {
+  display: inline-flex;
+  align-items: center;
+  margin-right: 8px;
+}
+
+.spell-dash {
+  color: #94a3b8;
+  font-weight: 700;
+  padding: 0 1px;
+}
+
+.spell-letter {
+  display: inline-block;
+  padding: 1px 4px;
+  border-radius: 6px;
+  font-family: var(--font-display);
+  font-size: 14.5px;
+  font-weight: 700;
+  color: #0f172a;
+  transition: transform 0.14s ease, background-color 0.14s ease, color 0.14s ease;
+}
+
+.spell-letter.is-speaking {
+  background: #fde047;
+  color: #78350f;
+  transform: scale(1.16);
+  box-shadow: 0 2px 6px rgba(245, 158, 11, 0.32);
+}
+
 .toggles-row {
   display: grid;
   grid-template-columns: 1fr 1fr;

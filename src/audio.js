@@ -1,3 +1,50 @@
+export function buildSpellingSteps(name) {
+  const rawName = String(name || '').trim();
+  const words = rawName
+    .split(/[\s-]+/)
+    .map((part) => part.replace(/[^A-Za-z]/g, ''))
+    .filter(Boolean);
+
+  if (words.length === 0) {
+    return [];
+  }
+
+  const steps = [{ kind: 'word', text: rawName }];
+  let letterIndex = 0;
+
+  words.forEach((word, wordIdx) => {
+    for (let i = 0; i < word.length; i += 1) {
+      steps.push({
+        kind: 'letter',
+        text: word[i].toUpperCase(),
+        letterIndex,
+        wordPauseBefore: wordIdx > 0 && i === 0
+      });
+      letterIndex += 1;
+    }
+  });
+
+  return steps;
+}
+
+export function formatSpelledName(name, displayCase = 'upper') {
+  const words = String(name || '')
+    .trim()
+    .split(/[\s-]+/)
+    .map((part) => part.replace(/[^A-Za-z]/g, ''))
+    .filter(Boolean);
+
+  if (words.length === 0) {
+    return '';
+  }
+
+  const formatted = words
+    .map((word) => word.split('').join('-'))
+    .join('  ');
+
+  return displayCase === 'lower' ? formatted.toLowerCase() : formatted.toUpperCase();
+}
+
 export class SoundController {
   constructor() {
     this.enabled = true;
@@ -224,6 +271,98 @@ export class SoundController {
         // Fallback timer already drives sequential highlighting.
       }
     }
+
+    return () => {
+      if (token === this._readToken) {
+        this.stopReading();
+      }
+    };
+  }
+
+  speakWordWithSpelling(name, { onStepStart, onComplete } = {}) {
+    const steps = buildSpellingSteps(name);
+    this.stopReading();
+
+    if (steps.length === 0) {
+      onComplete?.({ cancelled: false });
+      return () => {};
+    }
+
+    const token = ++this._readToken;
+    this._activeOnComplete = onComplete || null;
+
+    const hasSpeech =
+      this.enabled &&
+      typeof window !== 'undefined' &&
+      'speechSynthesis' in window &&
+      typeof SpeechSynthesisUtterance !== 'undefined';
+
+    const finish = () => {
+      if (token !== this._readToken) return;
+      if (this._readTimer) {
+        clearTimeout(this._readTimer);
+        this._readTimer = null;
+      }
+      this._activeOnComplete = null;
+      onComplete?.({ cancelled: false });
+    };
+
+    const runStep = (idx) => {
+      if (token !== this._readToken) return;
+      if (idx >= steps.length) {
+        finish();
+        return;
+      }
+
+      const step = steps[idx];
+      const nextStep = steps[idx + 1];
+      const wordPause = nextStep?.wordPauseBefore ? 140 : 0;
+      const minMs =
+        step.kind === 'word'
+          ? (hasSpeech ? 460 : 340) + wordPause
+          : (hasSpeech ? 250 : 190) + wordPause;
+      const maxMs = step.kind === 'word' ? 1600 : 750;
+      const startedAt = Date.now();
+      let advanced = false;
+
+      const advance = () => {
+        if (advanced || token !== this._readToken) return;
+        advanced = true;
+        if (this._readTimer) {
+          clearTimeout(this._readTimer);
+          this._readTimer = null;
+        }
+        const elapsed = Date.now() - startedAt;
+        const remaining = Math.max(0, minMs - elapsed);
+        if (remaining > 0) {
+          this._readTimer = setTimeout(() => runStep(idx + 1), remaining);
+        } else {
+          runStep(idx + 1);
+        }
+      };
+
+      onStepStart?.(step, idx);
+
+      if (hasSpeech) {
+        try {
+          const utter = new SpeechSynthesisUtterance(step.text);
+          utter.lang = 'en-US';
+          utter.rate = 0.85;
+          utter.pitch = step.kind === 'word' ? 1.05 : 1.08;
+          utter.onend = advance;
+          utter.onerror = advance;
+          window.speechSynthesis.speak(utter);
+          this._readTimer = setTimeout(advance, maxMs);
+          return;
+        } catch {
+          // Fall back to deterministic timer below.
+        }
+      }
+
+      this._readTimer = setTimeout(advance, minMs);
+    };
+
+    runStep(0);
 
     return () => {
       if (token === this._readToken) {
