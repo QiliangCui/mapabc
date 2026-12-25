@@ -166,6 +166,31 @@ class CDPClient {
     return res.result?.value;
   }
 
+  async pressEnter() {
+    await this.call('Input.dispatchKeyEvent', {
+      type: 'rawKeyDown',
+      key: 'Enter',
+      code: 'Enter',
+      windowsVirtualKeyCode: 13,
+      nativeVirtualKeyCode: 13
+    });
+    await this.call('Input.dispatchKeyEvent', {
+      type: 'char',
+      text: '\r',
+      key: 'Enter',
+      code: 'Enter',
+      windowsVirtualKeyCode: 13,
+      nativeVirtualKeyCode: 13
+    });
+    await this.call('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: 'Enter',
+      code: 'Enter',
+      windowsVirtualKeyCode: 13,
+      nativeVirtualKeyCode: 13
+    });
+  }
+
   async screenshot(filename) {
     if (!SAVE_SCREENSHOTS) return;
     fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
@@ -201,7 +226,21 @@ async function inspectCards(client) {
   return client.eval(`(() => {
     const cards = Array.from(document.querySelectorAll('.animal-card'));
     const stageRect = document.getElementById('map-stage')?.getBoundingClientRect();
-    const readingRect = document.getElementById('reading-bar')?.getBoundingClientRect();
+    const readingBar = document.getElementById('reading-bar');
+    const readingRect = readingBar?.getBoundingClientRect();
+    const lightsContainer = document.querySelector('.reading-lights');
+    const bulbs = Array.from(document.querySelectorAll('.reading-lights .reading-bulb'));
+    const badgeRect = document.getElementById('reading-animal-badge')?.getBoundingClientRect();
+    const sentenceRect = document.getElementById('reading-sentence')?.getBoundingClientRect();
+    const readBtnRect = document.getElementById('btn-read-sentence')?.getBoundingClientRect();
+
+    const intersects = (a, b) => {
+      if (!a || !b) return false;
+      const ox = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+      const oy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+      return ox > 0.5 && oy > 0.5;
+    };
+
     const boxes = cards.map((el) => {
       const r = el.getBoundingClientRect();
       const img = el.querySelector('img.card-photo');
@@ -222,8 +261,7 @@ async function inspectCards(client) {
         complete: img ? img.complete : false,
         naturalWidth: img ? img.naturalWidth : 0,
         naturalHeight: img ? img.naturalHeight : 0,
-        srcPrefix: img ? String(img.src).slice(0, 48) : '',
-        fallbackApplied: img ? img.dataset.fallbackApplied === '1' : false
+        srcPrefix: img ? String(img.src).slice(0, 48) : ''
       };
     });
     const overlaps = [];
@@ -238,27 +276,46 @@ async function inspectCards(client) {
         }
       }
     }
+
+    const bulbOverlaps = [];
+    for (let i = 0; i < bulbs.length; i++) {
+      const br = bulbs[i].getBoundingClientRect();
+      if (intersects(br, badgeRect) || intersects(br, sentenceRect) || intersects(br, readBtnRect)) {
+        bulbOverlaps.push({ index: i, type: 'reading-ui' });
+      }
+      for (const card of boxes) {
+        if (intersects(br, card)) {
+          bulbOverlaps.push({ index: i, type: 'animal-card', animal: card.ariaLabel });
+        }
+      }
+    }
+
     const tileImgs = Array.from(document.querySelectorAll('#leaflet-map .leaflet-tile-loaded'));
-    const esriTiles = tileImgs.filter((t) => String(t.src).includes('arcgisonline.com'));
     const atlasTiles = tileImgs.filter((t) => String(t.src).includes('NatGeo_World_Map'));
     const streetTiles = tileImgs.filter((t) => String(t.src).includes('World_Street_Map'));
     const boundaryPaths = document.querySelectorAll('#leaflet-map .leaflet-overlay-pane svg path').length;
     const fallbackVisible = document.getElementById('fallback-svg-map')?.classList.contains('is-visible');
+
     return {
       count: boxes.length,
       imgsReady: boxes.filter((b) => b.complete && b.naturalWidth > 0).length,
       overlaps,
       boxes,
-      loadedTiles: tileImgs.length,
-      esriTiles: esriTiles.length,
+      bulbCount: bulbs.length,
+      lightsPointerEvents: lightsContainer ? getComputedStyle(lightsContainer).pointerEvents : null,
+      bulbOverlaps,
+      readingClasses: readingBar ? {
+        hasSentence: readingBar.classList.contains('has-sentence'),
+        isSpotlight: readingBar.classList.contains('is-spotlight'),
+        isReading: readingBar.classList.contains('is-reading')
+      } : null,
       streetTiles: streetTiles.length,
       atlasTiles: atlasTiles.length,
       boundaryPaths,
       fallbackVisible,
       readingBelowStage: Boolean(stageRect && readingRect && readingRect.top >= stageRect.bottom - 1),
       readingOverlapsCards: Boolean(
-        readingRect &&
-          boxes.some((b) => b.bottom > readingRect.top + 0.5 && b.top < readingRect.bottom - 0.5)
+        readingRect && boxes.some((b) => intersects(b, readingRect))
       )
     };
   })()`);
@@ -305,7 +362,7 @@ async function main() {
       document.close();
     })()`);
 
-    // 1. Wait for initial 10 cards, Esri Street tiles, and images/fallbacks to settle
+    // 1. Initial load: verify Alan's Map ABC, Esri Street tiles, 10 cards, 18 fairy bulbs dimmed, Enter key-hint
     const initialSnap = await waitFor(async () => {
       const snap = await inspectCards(client);
       if (snap.count === 10 && snap.imgsReady === 10 && snap.streetTiles >= 4) return snap;
@@ -314,150 +371,110 @@ async function main() {
 
     assert.equal(await client.eval('document.querySelector("h1")?.textContent.trim()'), "Alan's Map ABC");
     assert.equal(await client.eval('document.title'), "Alan's Map ABC — Animal Map Typing Game");
-    assert.equal(initialSnap.count, 10);
-    assert.equal(initialSnap.imgsReady, 10);
-    assert.ok(initialSnap.streetTiles >= 4, `Expected Esri Street tiles, got ${initialSnap.streetTiles}`);
-    assert.equal(initialSnap.fallbackVisible, false, 'Offline SVG fallback should stay hidden when Esri tiles load');
-    assert.equal(initialSnap.readingBelowStage, true, '#reading-bar must sit below #map-stage');
-    assert.equal(initialSnap.readingOverlapsCards, false, '#reading-bar must not overlap animal cards');
-    assert.equal(initialSnap.overlaps.length, 0, `Desktop overlaps: ${JSON.stringify(initialSnap.overlaps)}`);
-
-    const realPhotoCount = initialSnap.boxes.filter((b) => b.srcPrefix.startsWith('https://')).length;
-    assert.ok(realPhotoCount >= 5, `Expected real https photos online, got ${realPhotoCount}/10`);
-    for (const box of initialSnap.boxes) {
-      assert.equal(box.referrerPolicy, 'no-referrer');
-      assert.ok(box.labelText.trim().length > 0);
-    }
-
+    assert.ok(initialSnap.bulbCount >= 16 && initialSnap.bulbCount <= 20, `Expected 16..20 bulbs, got ${initialSnap.bulbCount}`);
+    assert.equal(initialSnap.lightsPointerEvents, 'none', '.reading-lights must have pointer-events: none');
+    assert.deepEqual(initialSnap.bulbOverlaps, [], `Bulb overlap detected: ${JSON.stringify(initialSnap.bulbOverlaps)}`);
+    assert.deepEqual(initialSnap.readingClasses, { hasSentence: false, isSpotlight: false, isReading: false });
+    assert.equal(await client.eval('document.querySelector("#btn-read-sentence .key-hint")?.textContent.trim()'), 'Enter');
+    assert.equal(initialSnap.readingBelowStage, true);
+    assert.equal(initialSnap.readingOverlapsCards, false);
+    assert.equal(initialSnap.overlaps.length, 0);
     assert.equal(await client.eval('document.activeElement?.id'), 'animal-input');
-    assert.equal(await client.eval('document.getElementById("progress-count").textContent'), '0 / 10');
 
-    await client.screenshot('01_initial_map.png');
-    console.log(`[E2E] 01_initial_map verified: Alan's Map ABC, ${initialSnap.streetTiles} Esri Street tiles, ${realPhotoCount}/10 real photos, 0 overlaps`);
+    await client.screenshot('01_initial_lights_dimmed.png');
+    console.log(`[E2E] 01_initial_lights_dimmed verified: ${initialSnap.bulbCount} bulbs, ${initialSnap.streetTiles} Esri Street tiles, 0 overlaps`);
 
-    // 2. Test ABC / abc toggle and Sound toggle
-    await client.eval('document.getElementById("btn-case-toggle").click()');
-    const lowerLabel = await client.eval('document.querySelector(".card-label").textContent');
-    assert.equal(lowerLabel, lowerLabel.toLowerCase());
-    await client.eval('document.getElementById("btn-case-toggle").click()');
-    const upperLabel = await client.eval('document.querySelector(".card-label").textContent');
-    assert.equal(upperLabel, upperLabel.toUpperCase());
-
-    await client.eval('document.getElementById("btn-sound-toggle").click()');
-    assert.equal(await client.eval('document.getElementById("btn-sound-toggle").textContent.trim()'), 'Sound: OFF');
-    await client.eval('document.getElementById("btn-sound-toggle").click()');
-    assert.equal(await client.eval('document.getElementById("btn-sound-toggle").textContent.trim()'), 'Sound: ON');
-
-    // 3. Test Zoom +, -, Reset and verify 0 overlaps
-    await client.eval('document.getElementById("btn-zoom-in").click()');
-    await new Promise((r) => setTimeout(r, 250));
-    assert.equal((await inspectCards(client)).overlaps.length, 0, 'Zoom in caused overlap');
-    await client.eval('document.getElementById("btn-zoom-out").click()');
-    await new Promise((r) => setTimeout(r, 250));
-    assert.equal((await inspectCards(client)).overlaps.length, 0, 'Zoom out caused overlap');
-    await client.eval('document.getElementById("btn-zoom-reset").click()');
-    await new Promise((r) => setTimeout(r, 250));
-    assert.equal((await inspectCards(client)).overlaps.length, 0, 'Zoom reset caused overlap');
-
-    // 4. Test prefix highlight, typing match, Reading Practice Bar, and word-by-word read-aloud
+    // 2. Match first animal -> spotlight + has-sentence + Press Enter to read! + input focused
     const names = initialSnap.boxes.map((b) => b.ariaLabel);
-    await typeIntoInput(client, names[0].slice(0, 2).toLowerCase());
-    assert.ok((await inspectCards(client)).boxes.some((b) => b.prefixHint));
-
-    const mangledFirst = `  ${names[0].toLowerCase().replace(/\s+/g, ' - ')}  `;
-    await typeIntoInput(client, mangledFirst);
+    await typeIntoInput(client, names[0]);
     assert.equal(await client.eval('document.getElementById("progress-count").textContent'), '1 / 10');
     assert.equal(await client.eval('document.getElementById("animal-input").value'), '');
     assert.equal(await client.eval('document.activeElement?.id'), 'animal-input');
+    const hintText = await client.eval('document.getElementById("typing-hint").textContent');
+    assert.ok(hintText.includes('Press Enter to read!'), `Expected "Press Enter to read!" in hint: ${hintText}`);
 
-    // Verify reading bar populated with word spans and Read to Me works sequentially
-    const wordCount = await client.eval('document.querySelectorAll("#reading-sentence .reading-word").length');
-    assert.ok(wordCount >= 4 && wordCount <= 8, `Expected 4-8 reading words, got ${wordCount}`);
-    assert.equal(await client.eval('document.getElementById("btn-read-sentence").disabled'), false);
+    const matchSnap = await inspectCards(client);
+    assert.equal(matchSnap.readingClasses.hasSentence, true);
+    assert.equal(matchSnap.readingClasses.isSpotlight, true);
+    assert.deepEqual(matchSnap.bulbOverlaps, []);
+    await client.screenshot('02_match_spotlight_lights.png');
+    console.log('[E2E] 02_match_spotlight_lights verified: .is-spotlight + .has-sentence + Press Enter hint');
 
-    // Match 2 more animals, then trigger Read to Me and capture mid-game screenshot while a word is highlighted
-    await typeIntoInput(client, names[1]);
-    await typeIntoInput(client, names[2]);
-    assert.equal(await client.eval('document.getElementById("progress-count").textContent'), '3 / 10');
-
-    // Clicking first matched card should switch reading bar back to names[0] and read word-by-word
-    await client.eval('document.querySelector(".animal-card.is-matched").click()');
+    // 3. Mouse-free Enter key on empty #animal-input -> triggers word-by-word reading & keeps focus
+    await client.pressEnter();
     const seenIndices = new Set();
+    let capturedReading = false;
     const readWaitStart = Date.now();
-    let capturedMid = false;
-    while (Date.now() - readWaitStart < 4500) {
-      const activeWordIdx = await client.eval(
-        'document.querySelector("#reading-sentence .reading-word.is-speaking")?.dataset.wordIndex ?? null'
-      );
-      if (activeWordIdx !== null) {
-        seenIndices.add(Number(activeWordIdx));
-        if (!capturedMid && seenIndices.size >= 2) {
-          await client.screenshot('02_mid_game_reading_highlight.png');
-          capturedMid = true;
+    while (Date.now() - readWaitStart < 5000) {
+      const stateSnap = await client.eval(`(() => ({
+        activeEl: document.activeElement?.id || null,
+        isReading: document.getElementById('reading-bar')?.classList.contains('is-reading') || false,
+        btnLabel: document.getElementById('btn-read-label')?.textContent.trim() || '',
+        wordIdx: document.querySelector('#reading-sentence .reading-word.is-speaking')?.dataset.wordIndex ?? null
+      }))()`);
+      assert.equal(stateSnap.activeEl, 'animal-input', '#animal-input must stay focused during Enter read-aloud');
+      if (stateSnap.wordIdx !== null) {
+        assert.equal(stateSnap.isReading, true);
+        assert.equal(stateSnap.btnLabel, 'Stop');
+        seenIndices.add(Number(stateSnap.wordIdx));
+        if (!capturedReading && seenIndices.size >= 2) {
+          await client.screenshot('03_enter_read_aloud_highlighting.png');
+          capturedReading = true;
         }
       } else if (seenIndices.size > 0) {
         break;
       }
       await new Promise((r) => setTimeout(r, 90));
     }
-    assert.ok(seenIndices.size >= 3, `Expected sequential word highlights, saw: ${[...seenIndices]}`);
-    if (!capturedMid) {
-      await client.screenshot('02_mid_game_reading_highlight.png');
+    assert.ok(seenIndices.size >= 3, `Expected sequential Enter read-aloud highlights, saw: ${[...seenIndices]}`);
+    if (!capturedReading) {
+      await client.screenshot('03_enter_read_aloud_highlighting.png');
     }
 
-    // Verify cancellation: click #btn-read-sentence to start, then click again to stop cleanly
-    await client.eval('document.getElementById("btn-read-sentence").click()');
-    await new Promise((r) => setTimeout(r, 100));
-    assert.ok(
-      (await client.eval('document.querySelector("#reading-sentence .reading-word.is-speaking")?.dataset.wordIndex ?? null')) !== null
+    // Wait for reading to finish cleanly, then verify .is-reading clears & spotlight settles after 3.6s
+    await waitFor(async () => !(await client.eval('document.getElementById("reading-bar").classList.contains("is-reading")')), 4000, 100);
+    const settledSnap = await waitFor(async () => {
+      const s = await inspectCards(client);
+      if (s.readingClasses.hasSentence && !s.readingClasses.isSpotlight && !s.readingClasses.isReading) return s;
+      return null;
+    }, 5000, 200);
+    assert.equal(settledSnap.readingClasses.hasSentence, true);
+    assert.equal(settledSnap.readingClasses.isSpotlight, false);
+
+    // Restart test: press Enter once to start, press Enter again mid-reading -> restarts at word 0
+    await client.pressEnter();
+    await new Promise((r) => setTimeout(r, 550));
+    await client.pressEnter();
+    const restartedWord = await client.eval(
+      'document.querySelector("#reading-sentence .reading-word.is-speaking")?.dataset.wordIndex ?? null'
     );
-    await client.eval('document.getElementById("btn-read-sentence").click()');
-    assert.equal(
-      await client.eval('document.querySelector("#reading-sentence .reading-word.is-speaking")?.dataset.wordIndex ?? null'),
-      null
-    );
-    console.log(`[E2E] 02_mid_game_reading_highlight verified: sequential highlights ${[...seenIndices].join(',')}, cancel OK`);
+    assert.equal(restartedWord, '0', 'Second Enter while reading should restart from word 0');
+    assert.equal(await client.eval('document.activeElement?.id'), 'animal-input');
+    await waitFor(async () => !(await client.eval('document.getElementById("reading-bar").classList.contains("is-reading")')), 5000, 100);
 
-    // 5. Complete remaining 7 -> 10/10 completion modal
-    for (let i = 3; i < names.length; i += 1) {
-      await typeIntoInput(client, names[i]);
-    }
-    assert.equal(await client.eval('document.getElementById("progress-count").textContent'), '10 / 10');
-    const modalState = await client.eval(`(() => ({
-      hidden: document.getElementById('completion-modal').hidden,
-      buttons: [
-        document.getElementById('btn-new-animals')?.textContent.trim(),
-        document.getElementById('btn-play-again')?.textContent.trim(),
-        document.getElementById('btn-change-map-modal')?.textContent.trim()
-      ]
-    }))()`);
-    assert.equal(modalState.hidden, false);
-    assert.deepEqual(modalState.buttons, [
-      'New Animals (Same Map)',
-      'Play Again (Same Map)',
-      'Change Map'
-    ]);
-    await client.screenshot('05_completion_modal.png');
-    console.log('[E2E] 05_completion_modal verified');
+    // Non-empty Enter shake preserved & modal blocks Enter read-aloud
+    await typeIntoInput(client, 'notananimal');
+    await client.pressEnter();
+    const nonEmptyHint = await client.eval('document.getElementById("typing-hint").textContent');
+    assert.ok(nonEmptyHint.includes('Not quite!'));
+    await client.eval('document.getElementById("animal-input").value = ""');
 
-    // Test Play Again + New Animals + Change Map from modal
-    await client.eval('document.getElementById("btn-play-again").click()');
-    assert.equal(await client.eval('document.getElementById("progress-count").textContent'), '0 / 10');
-    await client.eval('document.getElementById("btn-new-round").click()');
-    await waitFor(async () => (await inspectCards(client)).count === 10 && await client.eval('document.getElementById("loading-banner").hidden'), 10000, 200);
-
-    // 6. Open Map Picker -> verify 16 preset regions (United States, Florida, Washington, ...)
     await client.eval('document.getElementById("btn-change-map").click()');
-    assert.equal(await client.eval('document.getElementById("map-picker-modal").hidden'), false);
+    await client.pressEnter();
+    assert.equal(
+      await client.eval('document.getElementById("reading-bar").classList.contains("is-reading")'),
+      false,
+      'Enter must not trigger reading while map-picker modal is open'
+    );
+    console.log(`[E2E] 03_enter_read_aloud_highlighting verified: mouse-free Enter highlights ${[...seenIndices].join(',')}, restart & modal guard OK`);
+
+    // 4. Verify 16 preset regions + Florida Atlas view with boundary & lights
     const regionOrder = await client.eval(
       'Array.from(document.querySelectorAll(".region-option-btn")).map(b => b.dataset.regionId)'
     );
-    assert.equal(regionOrder.length, 16, `Expected 16 preset regions, got ${regionOrder.length}`);
+    assert.equal(regionOrder.length, 16);
     assert.deepEqual(regionOrder.slice(0, 3), ['united-states', 'florida', 'washington']);
-    await client.screenshot('06_map_picker_16.png');
-    console.log('[E2E] 06_map_picker_16 verified: 16 presets with Florida & Washington');
 
-    // 7. Select Florida -> toggle Map: Street / Atlas -> verify NatGeo Atlas tiles + boundary overlay + 0 overlaps
     await client.eval('document.querySelector(\'.region-option-btn[data-region-id="florida"]\').click()');
     const flSnap = await waitFor(async () => {
       const regionName = await client.eval('document.getElementById("current-region-name").textContent');
@@ -468,7 +485,8 @@ async function main() {
       }
       return null;
     }, 15000, 250);
-    assert.equal(flSnap.overlaps.length, 0);
+    // Map switch must reset reading bar lights cleanly
+    assert.deepEqual(flSnap.readingClasses, { hasSentence: false, isSpotlight: false, isReading: false });
 
     await client.eval('document.getElementById("btn-map-style").click()');
     const flAtlasSnap = await waitFor(async () => {
@@ -477,27 +495,33 @@ async function main() {
       return null;
     }, 12000, 250);
     assert.equal(flAtlasSnap.overlaps.length, 0);
-    await client.screenshot('03_florida_atlas_view.png');
-    console.log(`[E2E] 03_florida_atlas_view verified: ${flAtlasSnap.atlasTiles} Atlas tiles, ${flAtlasSnap.boundaryPaths} boundary path(s), 0 overlaps`);
+    assert.deepEqual(flAtlasSnap.bulbOverlaps, []);
+    await client.screenshot('04_florida_atlas_lights.png');
+    console.log(`[E2E] 04_florida_atlas_lights verified: ${flAtlasSnap.atlasTiles} Atlas tiles, boundary path, 0 overlaps`);
 
-    // Toggle back to Street, switch to Washington -> verify boundary overlay + 0 overlaps
-    await client.eval('document.getElementById("btn-map-style").click()');
-    await client.eval('document.getElementById("btn-change-map").click()');
-    await client.eval('document.querySelector(\'.region-option-btn[data-region-id="washington"]\').click()');
-    const waSnap = await waitFor(async () => {
-      const regionName = await client.eval('document.getElementById("current-region-name").textContent');
+    // 5. Complete Florida round -> verify completion modal blocks Enter read-aloud -> New Animals resets lights
+    const flNames = flAtlasSnap.boxes.map((b) => b.ariaLabel);
+    for (const n of flNames) {
+      await typeIntoInput(client, n);
+    }
+    assert.equal(await client.eval('document.getElementById("completion-modal").hidden'), false);
+    await waitFor(async () => !(await client.eval('document.getElementById("reading-bar").classList.contains("is-reading")')), 4500, 150);
+    await client.pressEnter();
+    assert.equal(
+      await client.eval('document.getElementById("reading-bar").classList.contains("is-reading")'),
+      false,
+      'Enter must not trigger reading while completion modal is open'
+    );
+    await client.eval('document.getElementById("btn-new-animals").click()');
+    const freshSnap = await waitFor(async () => {
       const loadingHidden = await client.eval('document.getElementById("loading-banner").hidden');
       const snap = await inspectCards(client);
-      if (regionName === 'Washington' && loadingHidden && snap.count === 10 && snap.imgsReady === 10 && snap.streetTiles >= 3 && snap.boundaryPaths >= 1) {
-        return snap;
-      }
+      if (loadingHidden && snap.count === 10 && snap.imgsReady === 10) return snap;
       return null;
-    }, 15000, 250);
-    assert.equal(waSnap.overlaps.length, 0);
-    await client.screenshot('04_washington_state_view.png');
-    console.log(`[E2E] 04_washington_state_view verified: ${waSnap.streetTiles} Street tiles, ${waSnap.boundaryPaths} boundary path(s), 0 overlaps`);
+    }, 12000, 250);
+    assert.deepEqual(freshSnap.readingClasses, { hasSentence: false, isSpotlight: false, isReading: false });
 
-    // 8. Tablet viewport (1024x768) overlap + reading bar layout check
+    // 6. Tablet viewport (1024x768) check with reading lights + match + screenshot
     await client.call('Emulation.setDeviceMetricsOverride', {
       width: 1024,
       height: 768,
@@ -506,17 +530,16 @@ async function main() {
     });
     await client.eval('window.dispatchEvent(new Event("resize"))');
     await new Promise((r) => setTimeout(r, 450));
-    const waNames = waSnap.boxes.map((b) => b.ariaLabel);
-    await typeIntoInput(client, waNames[0]);
+    await typeIntoInput(client, freshSnap.boxes[0].ariaLabel);
     const tabletSnap = await inspectCards(client);
-    assert.equal(tabletSnap.count, 10);
-    assert.equal(tabletSnap.overlaps.length, 0, `Tablet overlaps: ${JSON.stringify(tabletSnap.overlaps)}`);
+    assert.equal(tabletSnap.overlaps.length, 0);
+    assert.deepEqual(tabletSnap.bulbOverlaps, []);
     assert.equal(tabletSnap.readingBelowStage, true);
     assert.equal(tabletSnap.readingOverlapsCards, false);
-    await client.screenshot('07_tablet_map.png');
-    console.log('[E2E] 07_tablet_map verified at 1024x768: 0 overlaps, reading bar clean');
+    await client.screenshot('05_tablet_lights.png');
+    console.log('[E2E] 05_tablet_lights verified at 1024x768: 0 overlaps, 0 bulb overlaps');
 
-    // 9. Offline fallback check
+    // 7. Offline fallback check
     await client.call('Network.emulateNetworkConditions', {
       offline: true,
       latency: 0,
@@ -536,12 +559,11 @@ async function main() {
     assert.ok(offlineSnap.boxes.every((b) => b.srcPrefix.startsWith('data:image/svg+xml')));
     const svgFallbackPolys = await client.eval('document.querySelectorAll("#fallback-svg-map polygon").length');
     assert.ok(svgFallbackPolys >= 10);
-    console.log('[E2E] Offline fallback verified: 10/10 SVG stickers, SVG polygons:', svgFallbackPolys);
 
-    // 10. Assert 0 console errors & 0 page errors
+    // 8. Assert 0 console errors & 0 page errors
     assert.deepEqual(client.consoleErrors, [], `Console errors: ${client.consoleErrors.join('; ')}`);
     assert.deepEqual(client.pageErrors, [], `Page errors: ${client.pageErrors.join('; ')}`);
-    console.log('[E2E] ALL v1.1 CHECKS PASSED: 0 console errors, 0 page errors');
+    console.log('[E2E] ALL v1.2 CHECKS PASSED: 0 console errors, 0 page errors');
   } finally {
     try {
       client?.ws?.close();

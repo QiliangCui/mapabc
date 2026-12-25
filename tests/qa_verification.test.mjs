@@ -311,6 +311,40 @@ test('SVG sticker generator sanitizes unsafe characters and handles all categori
   }
 });
 
+test('v1.2 perimeter twinkling lights, CSS animations, reduced-motion, and Enter-to-read checks', () => {
+  const indexHtml = fs.readFileSync(path.join(REPO_ROOT, 'index.html'), 'utf8');
+  const stylesCss = fs.readFileSync(path.join(REPO_ROOT, 'styles.css'), 'utf8');
+  const mainJs = fs.readFileSync(path.join(REPO_ROOT, 'src/main.js'), 'utf8');
+
+  assert.ok(indexHtml.includes('class="reading-lights"'));
+  const bulbs = indexHtml.match(/class="reading-bulb\b[^"]*"/g) || [];
+  assert.ok(bulbs.length >= 16 && bulbs.length <= 20, `Expected 16..20 bulbs, got ${bulbs.length}`);
+
+  for (const colorClass of ['bulb-coral', 'bulb-gold', 'bulb-mint', 'bulb-sky', 'bulb-tangerine', 'bulb-pink']) {
+    assert.ok(indexHtml.includes(colorClass), `Missing bulb color class ${colorClass}`);
+  }
+  assert.ok(indexHtml.includes('<kbd class="key-hint">Enter</kbd>'));
+  assert.ok(indexHtml.includes('id="btn-read-label"'));
+
+  for (const rule of [
+    'pointer-events: none',
+    '@keyframes bulb-twinkle',
+    '@keyframes reading-bar-pop',
+    '@keyframes word-pop-in',
+    '@media (prefers-reduced-motion: reduce)',
+    '.reading-bar.is-spotlight',
+    '.reading-bar.has-sentence',
+    '.reading-bar.is-reading'
+  ]) {
+    assert.ok(stylesCss.includes(rule), `Missing CSS rule: ${rule}`);
+  }
+
+  assert.ok(mainJs.includes('Press Enter to read!'));
+  assert.ok(mainJs.includes('startReadingSentence({ restart: true })'));
+  assert.ok(mainJs.includes('elements.mapPickerModal.hidden'));
+  assert.ok(mainJs.includes('elements.completionModal.hidden'));
+});
+
 test('static hygiene: relative paths, no XSS sinks, and no forbidden headers', () => {
   const indexHtml = fs.readFileSync(path.join(REPO_ROOT, 'index.html'), 'utf8');
   assert.ok(indexHtml.includes('href="./styles.css"'));
