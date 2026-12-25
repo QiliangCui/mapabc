@@ -329,3 +329,37 @@ test('v1.1 Nominatim GeoJSON boundary preservation and word-by-word reading high
   sound.stopReading();
   assert.deepEqual(cancelledEvents, [true]);
 });
+
+test('v1.2 perimeter twinkling lights, CSS animations, reduced-motion, and Enter-to-read markup', () => {
+  const root = path.resolve(import.meta.dirname, '..');
+  const indexHtml = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const stylesCss = fs.readFileSync(path.join(root, 'styles.css'), 'utf8');
+  const mainJs = fs.readFileSync(path.join(root, 'src/main.js'), 'utf8');
+
+  assert.ok(indexHtml.includes('class="reading-lights"'));
+  const bulbMatches = indexHtml.match(/class="reading-bulb\b/g) || [];
+  assert.ok(
+    bulbMatches.length >= 16 && bulbMatches.length <= 20,
+    `Expected 16..20 reading-bulb spans, found ${bulbMatches.length}`
+  );
+  assert.ok(indexHtml.includes('<kbd class="key-hint">Enter</kbd>'));
+  assert.ok(indexHtml.includes('id="btn-read-label"'));
+
+  for (const token of [
+    'pointer-events: none',
+    '@keyframes bulb-twinkle',
+    '@keyframes reading-bar-pop',
+    '@keyframes word-pop-in',
+    '@media (prefers-reduced-motion: reduce)',
+    '.reading-bar.is-spotlight',
+    '.reading-bar.has-sentence',
+    '.reading-bar.is-reading'
+  ]) {
+    assert.ok(stylesCss.includes(token), `Missing CSS rule/keyframe: ${token}`);
+  }
+
+  assert.ok(mainJs.includes('Press Enter to read!'));
+  assert.ok(mainJs.includes('startReadingSentence({ restart: true })'));
+  assert.ok(mainJs.includes('elements.mapPickerModal.hidden &&'));
+  assert.ok(mainJs.includes('elements.completionModal.hidden'));
+});

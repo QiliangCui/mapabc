@@ -39,6 +39,7 @@ const elements = {
   readingAnimalBadge: document.getElementById('reading-animal-badge'),
   readingSentence: document.getElementById('reading-sentence'),
   btnReadSentence: document.getElementById('btn-read-sentence'),
+  btnReadLabel: document.getElementById('btn-read-label'),
   mapPickerModal: document.getElementById('map-picker-modal'),
   btnCloseMapModal: document.getElementById('btn-close-map-modal'),
   placeSearchForm: document.getElementById('place-search-form'),
@@ -62,7 +63,8 @@ const state = {
   isOfflineMap: false,
   mapStyle: 'street',
   readingWords: [],
-  isReading: false
+  isReading: false,
+  spotlightTimer: null
 };
 
 const mapView = new MapView(
@@ -103,21 +105,23 @@ function stopReadingSentence() {
   sound.stopReading();
   state.isReading = false;
   clearSpeakingHighlights();
-  if (elements.btnReadSentence) {
-    elements.btnReadSentence.textContent = 'Read to Me';
+  elements.readingBar?.classList.remove('is-reading');
+  if (elements.btnReadLabel) {
+    elements.btnReadLabel.textContent = 'Read to Me';
   }
 }
 
-function startReadingSentence() {
+function startReadingSentence({ restart = false } = {}) {
   if (!state.readingWords.length) return;
   if (state.isReading) {
     stopReadingSentence();
-    return;
+    if (!restart) return;
   }
 
   state.isReading = true;
-  if (elements.btnReadSentence) {
-    elements.btnReadSentence.textContent = 'Stop';
+  elements.readingBar?.classList.add('is-reading');
+  if (elements.btnReadLabel) {
+    elements.btnReadLabel.textContent = 'Stop';
   }
 
   sound.readSentenceWordByWord(state.readingWords, {
@@ -133,8 +137,9 @@ function startReadingSentence() {
     onComplete() {
       state.isReading = false;
       clearSpeakingHighlights();
-      if (elements.btnReadSentence) {
-        elements.btnReadSentence.textContent = 'Read to Me';
+      elements.readingBar?.classList.remove('is-reading');
+      if (elements.btnReadLabel) {
+        elements.btnReadLabel.textContent = 'Read to Me';
       }
     }
   });
@@ -142,6 +147,11 @@ function startReadingSentence() {
 
 function showReadingSentence(animal) {
   stopReadingSentence();
+  if (state.spotlightTimer) {
+    clearTimeout(state.spotlightTimer);
+    state.spotlightTimer = null;
+  }
+
   const sentence = getReadingSentence(animal, state.region);
   const words = splitSentenceWords(sentence);
   state.readingWords = words;
@@ -156,6 +166,7 @@ function showReadingSentence(animal) {
       const span = document.createElement('span');
       span.className = 'reading-word';
       span.dataset.wordIndex = String(idx);
+      span.style.setProperty('--word-i', String(idx));
       span.textContent = word;
       elements.readingSentence.appendChild(span);
     });
@@ -164,11 +175,26 @@ function showReadingSentence(animal) {
   if (elements.btnReadSentence) {
     elements.btnReadSentence.disabled = words.length === 0;
   }
+
+  if (elements.readingBar && words.length > 0) {
+    elements.readingBar.classList.remove('is-spotlight');
+    void elements.readingBar.offsetWidth;
+    elements.readingBar.classList.add('has-sentence', 'is-spotlight');
+    state.spotlightTimer = setTimeout(() => {
+      state.spotlightTimer = null;
+      elements.readingBar?.classList.remove('is-spotlight');
+    }, 3600);
+  }
 }
 
 function clearReadingSentence() {
   stopReadingSentence();
+  if (state.spotlightTimer) {
+    clearTimeout(state.spotlightTimer);
+    state.spotlightTimer = null;
+  }
   state.readingWords = [];
+  elements.readingBar?.classList.remove('has-sentence', 'is-spotlight', 'is-reading');
   if (elements.readingAnimalBadge) {
     elements.readingAnimalBadge.textContent = 'Reading Practice';
   }
@@ -363,7 +389,10 @@ function handleAnimalMatch(matchedAnimal) {
     setHint(`Yay! You found ${label} — all 10 stars!`, 'is-positive');
     openCompletionModal();
   } else {
-    setHint(`Awesome! You found ${label}! (${doneCount} / ${state.animals.length})`, 'is-positive');
+    setHint(
+      `Awesome! You found ${label}! Press Enter to read! (${doneCount} / ${state.animals.length})`,
+      'is-positive'
+    );
     focusInput();
   }
 }
@@ -403,7 +432,17 @@ function handleTypingKeydown(event) {
   event.preventDefault();
 
   const raw = elements.animalInput.value;
-  if (!raw.trim()) return;
+  if (!raw.trim()) {
+    if (
+      state.readingWords.length > 0 &&
+      elements.mapPickerModal.hidden &&
+      elements.completionModal.hidden
+    ) {
+      startReadingSentence({ restart: true });
+      focusInput();
+    }
+    return;
+  }
 
   const exact = matchAnimalGuess(raw, state.animals);
   if (exact.status === 'matched') {
