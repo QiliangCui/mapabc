@@ -64,7 +64,8 @@ const state = {
   mapStyle: 'street',
   readingWords: [],
   isReading: false,
-  spotlightTimer: null
+  spotlightTimer: null,
+  spellingAnimal: null
 };
 
 const mapView = new MapView(
@@ -78,12 +79,11 @@ const mapView = new MapView(
   {
     onCardClick(animal) {
       if (animal.matched) {
+        state.spellingAnimal = null;
         showReadingSentence(animal);
-        startReadingSentence();
+        startReadingSentence({ restart: true });
       } else {
-        sound.speakWord(animal.name);
-        const display = formatAnimalLabel(animal.name, state.displayCase);
-        setHint(`Listen and type: ${display}`, 'is-match-preview');
+        startCardSpelling(animal);
       }
       focusInput();
     },
@@ -216,11 +216,86 @@ function focusInput() {
 }
 
 function setHint(text, mode = '') {
+  state.spellingAnimal = null;
   elements.typingHint.textContent = text;
   elements.typingHint.className = 'typing-hint';
   if (mode) {
     elements.typingHint.classList.add(mode);
   }
+}
+
+function clearSpellingHighlights() {
+  const spans = elements.typingHint?.querySelectorAll('.spell-letter') || [];
+  for (const span of spans) {
+    span.classList.remove('is-speaking');
+  }
+}
+
+function renderSpellingHint(animal) {
+  state.spellingAnimal = animal;
+  elements.typingHint.className = 'typing-hint is-spelling';
+  elements.typingHint.replaceChildren();
+
+  const prefix = document.createElement('span');
+  prefix.className = 'spell-prefix';
+  prefix.textContent = `${formatAnimalLabel(animal.name, state.displayCase)}: `;
+  elements.typingHint.appendChild(prefix);
+
+  const words = String(animal.name || '')
+    .trim()
+    .split(/[\s-]+/)
+    .map((part) => part.replace(/[^A-Za-z]/g, ''))
+    .filter(Boolean);
+
+  let letterIndex = 0;
+  words.forEach((word, wordIdx) => {
+    if (wordIdx > 0) {
+      elements.typingHint.appendChild(document.createTextNode('  '));
+    }
+    const wordSpan = document.createElement('span');
+    wordSpan.className = 'spell-word';
+
+    for (let i = 0; i < word.length; i += 1) {
+      if (i > 0) {
+        const dash = document.createElement('span');
+        dash.className = 'spell-dash';
+        dash.setAttribute('aria-hidden', 'true');
+        dash.textContent = '-';
+        wordSpan.appendChild(dash);
+      }
+
+      const letterSpan = document.createElement('span');
+      letterSpan.className = 'spell-letter';
+      letterSpan.dataset.letterIndex = String(letterIndex);
+      letterSpan.textContent =
+        state.displayCase === 'lower' ? word[i].toLowerCase() : word[i].toUpperCase();
+      wordSpan.appendChild(letterSpan);
+      letterIndex += 1;
+    }
+
+    elements.typingHint.appendChild(wordSpan);
+  });
+}
+
+function startCardSpelling(animal) {
+  stopReadingSentence();
+  renderSpellingHint(animal);
+  sound.speakWordWithSpelling(animal.name, {
+    onStepStart(step) {
+      clearSpellingHighlights();
+      if (step.kind === 'letter') {
+        const target = elements.typingHint?.querySelector(
+          `.spell-letter[data-letter-index="${step.letterIndex}"]`
+        );
+        if (target) {
+          target.classList.add('is-speaking');
+        }
+      }
+    },
+    onComplete() {
+      clearSpellingHighlights();
+    }
+  });
 }
 
 function updateMapStatusPill() {
@@ -507,6 +582,15 @@ function wireEvents() {
     elements.btnCaseToggle.setAttribute('aria-pressed', String(isUpper));
     elements.btnCaseToggle.textContent = isUpper ? 'ABC / abc: ABC' : 'ABC / abc: abc';
     mapView.setDisplayCase(state.displayCase);
+    if (state.spellingAnimal) {
+      const activeIdx = elements.typingHint?.querySelector('.spell-letter.is-speaking')?.dataset.letterIndex;
+      renderSpellingHint(state.spellingAnimal);
+      if (activeIdx !== undefined) {
+        elements.typingHint
+          ?.querySelector(`.spell-letter[data-letter-index="${activeIdx}"]`)
+          ?.classList.add('is-speaking');
+      }
+    }
     renderProgress();
     focusInput();
   });

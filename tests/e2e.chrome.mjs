@@ -384,8 +384,66 @@ async function main() {
     await client.screenshot('01_initial_lights_dimmed.png');
     console.log(`[E2E] 01_initial_lights_dimmed verified: ${initialSnap.bulbCount} bulbs, ${initialSnap.streetTiles} Esri Street tiles, 0 overlaps`);
 
-    // 2. Match first animal -> spotlight + has-sentence + Press Enter to read! + input focused
+    // 1b. v1.3 Card-Click Spelling on unmatched card + sequential .spell-letter.is-speaking + cancellation + ABC/abc toggle
     const names = initialSnap.boxes.map((b) => b.ariaLabel);
+    await client.eval('document.querySelectorAll(".animal-card")[0].click()');
+    const seenSpellIndices = new Set();
+    let capturedSpelling = false;
+    const spellStart = Date.now();
+    while (Date.now() - spellStart < 7000) {
+      const sp = await client.eval(`(() => ({
+        activeEl: document.activeElement?.id || null,
+        isSpelling: document.getElementById('typing-hint')?.classList.contains('is-spelling') || false,
+        prefix: document.querySelector('#typing-hint .spell-prefix')?.textContent || '',
+        totalLetters: document.querySelectorAll('#typing-hint .spell-letter').length,
+        speakingIdx: document.querySelector('#typing-hint .spell-letter.is-speaking')?.dataset.letterIndex ?? null
+      }))()`);
+      assert.equal(sp.activeEl, 'animal-input', '#animal-input must stay focused during card-click spelling');
+      assert.equal(sp.isSpelling, true);
+      assert.ok(sp.totalLetters >= 3);
+      if (sp.speakingIdx !== null) {
+        seenSpellIndices.add(Number(sp.speakingIdx));
+        if (!capturedSpelling && seenSpellIndices.size >= 2) {
+          await client.screenshot('02_card_click_spelling_highlight.png');
+          capturedSpelling = true;
+        }
+      } else if (seenSpellIndices.size > 0) {
+        break;
+      }
+      await new Promise((r) => setTimeout(r, 80));
+    }
+    assert.ok(seenSpellIndices.size >= 3, `Expected sequential spelling letter highlights, saw: ${[...seenSpellIndices]}`);
+    if (!capturedSpelling) {
+      await client.screenshot('02_card_click_spelling_highlight.png');
+    }
+
+    // Cancellation: click card 0 then quickly click card 1 -> must switch cleanly to card 1 with 0 stale card 0 letters
+    await client.eval('document.querySelectorAll(".animal-card")[0].click()');
+    await new Promise((r) => setTimeout(r, 320));
+    await client.eval('document.querySelectorAll(".animal-card")[1].click()');
+    const switchedPrefix = await client.eval('document.querySelector("#typing-hint .spell-prefix")?.textContent || ""');
+    assert.ok(
+      switchedPrefix.toUpperCase().includes(names[1].toUpperCase()),
+      `Expected switched spelling hint for ${names[1]}, got ${switchedPrefix}`
+    );
+
+    // ABC / abc toggle updates active spelling letters case
+    await client.eval('document.getElementById("btn-case-toggle").click()');
+    const firstLowerSpell = await client.eval('document.querySelector("#typing-hint .spell-letter")?.textContent || ""');
+    assert.equal(firstLowerSpell, firstLowerSpell.toLowerCase());
+    await client.eval('document.getElementById("btn-case-toggle").click()');
+    const firstUpperSpell = await client.eval('document.querySelector("#typing-hint .spell-letter")?.textContent || ""');
+    assert.equal(firstUpperSpell, firstUpperSpell.toUpperCase());
+
+    // Wait for spelling to finish cleanly
+    await waitFor(
+      async () => (await client.eval('document.querySelector("#typing-hint .spell-letter.is-speaking") === null')),
+      7000,
+      100
+    );
+    console.log(`[E2E] 02_card_click_spelling_highlight verified: letter highlights ${[...seenSpellIndices].join(',')}, 2nd-click cancel & ABC/abc OK`);
+
+    // 2. Match first animal -> spotlight + has-sentence + Press Enter to read! + input focused
     await typeIntoInput(client, names[0]);
     assert.equal(await client.eval('document.getElementById("progress-count").textContent'), '1 / 10');
     assert.equal(await client.eval('document.getElementById("animal-input").value'), '');
@@ -397,8 +455,7 @@ async function main() {
     assert.equal(matchSnap.readingClasses.hasSentence, true);
     assert.equal(matchSnap.readingClasses.isSpotlight, true);
     assert.deepEqual(matchSnap.bulbOverlaps, []);
-    await client.screenshot('02_match_spotlight_lights.png');
-    console.log('[E2E] 02_match_spotlight_lights verified: .is-spotlight + .has-sentence + Press Enter hint');
+    console.log('[E2E] Match spotlight verified: .is-spotlight + .has-sentence + Press Enter hint');
 
     // 3. Mouse-free Enter key on empty #animal-input -> triggers word-by-word reading & keeps focus
     await client.pressEnter();
@@ -453,6 +510,13 @@ async function main() {
     await waitFor(async () => !(await client.eval('document.getElementById("reading-bar").classList.contains("is-reading")')), 5000, 100);
 
     // Non-empty Enter shake preserved & modal blocks Enter read-aloud
+    // Also verify clicking an already-matched card reads its bottom sentence cleanly (not spelling)
+    await client.eval('document.querySelector(".animal-card.is-matched").click()');
+    await new Promise((r) => setTimeout(r, 120));
+    assert.equal(await client.eval('document.getElementById("reading-bar").classList.contains("is-reading")'), true);
+    assert.equal(await client.eval('document.getElementById("typing-hint").classList.contains("is-spelling")'), false);
+    await waitFor(async () => !(await client.eval('document.getElementById("reading-bar").classList.contains("is-reading")')), 5000, 100);
+
     await typeIntoInput(client, 'notananimal');
     await client.pressEnter();
     const nonEmptyHint = await client.eval('document.getElementById("typing-hint").textContent');

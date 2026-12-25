@@ -23,7 +23,7 @@ import {
 } from '../src/typingMatcher.js';
 import { createAnimalStickerDataUri } from '../src/stickers.js';
 import { MAP_TILE_PROVIDERS } from '../src/mapView.js';
-import { SoundController } from '../src/audio.js';
+import { SoundController, buildSpellingSteps, formatSpelledName } from '../src/audio.js';
 import {
   ANIMAL_SENTENCES,
   getReadingSentence,
@@ -362,4 +362,63 @@ test('v1.2 perimeter twinkling lights, CSS animations, reduced-motion, and Enter
   assert.ok(mainJs.includes('startReadingSentence({ restart: true })'));
   assert.ok(mainJs.includes('elements.mapPickerModal.hidden &&'));
   assert.ok(mainJs.includes('elements.completionModal.hidden'));
+});
+
+test('v1.3 buildSpellingSteps, formatSpelledName, and speakWordWithSpelling playback/cancellation', async () => {
+  const single = buildSpellingSteps('Panda');
+  assert.equal(single.length, 6);
+  assert.deepEqual(single[0], { kind: 'word', text: 'Panda' });
+  assert.deepEqual(single.slice(1), [
+    { kind: 'letter', text: 'P', letterIndex: 0, wordPauseBefore: false },
+    { kind: 'letter', text: 'A', letterIndex: 1, wordPauseBefore: false },
+    { kind: 'letter', text: 'N', letterIndex: 2, wordPauseBefore: false },
+    { kind: 'letter', text: 'D', letterIndex: 3, wordPauseBefore: false },
+    { kind: 'letter', text: 'A', letterIndex: 4, wordPauseBefore: false }
+  ]);
+
+  const multi = buildSpellingSteps('Mule Deer');
+  assert.equal(multi.length, 9);
+  assert.equal(multi[4].text, 'E');
+  assert.equal(multi[4].wordPauseBefore, false);
+  assert.equal(multi[5].text, 'D');
+  assert.equal(multi[5].letterIndex, 4);
+  assert.equal(multi[5].wordPauseBefore, true);
+
+  const hyphenated = buildSpellingSteps('Red-Fox');
+  assert.equal(hyphenated.length, 7);
+  assert.equal(hyphenated[4].text, 'F');
+  assert.equal(hyphenated[4].wordPauseBefore, true);
+
+  assert.equal(formatSpelledName('Mule Deer', 'upper'), 'M-U-L-E  D-E-E-R');
+  assert.equal(formatSpelledName('Mule Deer', 'lower'), 'm-u-l-e  d-e-e-r');
+  assert.equal(formatSpelledName('Red-Fox', 'upper'), 'R-E-D  F-O-X');
+
+  const sound = new SoundController();
+  const seenSteps = [];
+  let completed = false;
+  await new Promise((resolve) => {
+    sound.speakWordWithSpelling('Yak', {
+      onStepStart(step) {
+        seenSteps.push(step.kind === 'word' ? `word:${step.text}` : `letter:${step.letterIndex}:${step.text}`);
+      },
+      onComplete(info) {
+        completed = !info?.cancelled;
+        resolve();
+      }
+    });
+  });
+
+  assert.deepEqual(seenSteps, ['word:Yak', 'letter:0:Y', 'letter:1:A', 'letter:2:K']);
+  assert.equal(completed, true);
+
+  // Cancellation when starting a second card spelling immediately.
+  const firstOutcome = [];
+  sound.speakWordWithSpelling('Mule Deer', {
+    onComplete(info) {
+      firstOutcome.push(Boolean(info?.cancelled));
+    }
+  });
+  sound.speakWordWithSpelling('Lion', {});
+  sound.stopReading();
+  assert.deepEqual(firstOutcome, [true]);
 });

@@ -8,7 +8,7 @@
 - **Detailed Esri Maps + State Outlines + Offline Atlas Fallback**: Displays Esri `World_Street_Map` and toggleable `NatGeo_World_Map` (`Map: Street / Atlas`), crisp boundary polygon overlays for Florida, Washington, and custom places, zoom/reset controls, and an automatic OpenStreetMap + pastel SVG atlas fallback when offline.
 - **Live Wildlife Discovery + Storybook Atlas Fallback**: Queries iNaturalist and Wikipedia REST APIs with CORS-safe browser `fetch()` calls and merges with a curated 22-animal backup pool per region, plus inline SVG animal stickers when photos fail or offline.
 - **Overlap-Free Map Cards**: Screen-space de-overlap layout solver ensures all 10 animal photos and English labels stay clearly visible with zero overlap at desktop and tablet viewports.
-- **Typing Rewards & Bottom Reading Practice Bar**: Auto-focused `#animal-input`, live prefix highlighting, case/space/hyphen-insensitive matching, Web Audio chimes, `ABC / abc` display toggle, a cozy Reading Practice Bar (`#reading-bar`) with twinkling perimeter lights, click-to-read and mouse-free `Enter`-to-read word-by-word highlighting, and a 3-option celebration screen after finding all 10 animals.
+- **Typing Rewards & Bottom Reading Practice Bar**: Auto-focused `#animal-input`, live prefix highlighting, case/space/hyphen-insensitive matching, card-click word + letter-by-letter spelling cues with synchronized letter highlights, Web Audio chimes, `ABC / abc` display toggle, a cozy Reading Practice Bar (`#reading-bar`) with twinkling perimeter lights, click-to-read and mouse-free `Enter`-to-read word-by-word highlighting, and a 3-option celebration screen after finding all 10 animals.
 
 ## Local Development & Testing
 
