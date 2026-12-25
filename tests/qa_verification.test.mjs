@@ -4,18 +4,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { PRESET_REGIONS, getRegionById, projectLatLngToViewport } from '../src/regions.js';
-import { REGION_ANIMALS, getBackupAnimalsForRegion, getBackupAnimalsNearBounds } from '../src/animalsData.js';
+import { getBackupAnimalsForRegion } from '../src/animalsData.js';
 import {
   discoverAnimalsForRegion,
-  fetchInatSpecies,
-  fetchWikiSummary,
   geocodePlace,
   isKidFriendlyName,
-  isSafeHttpsUrl,
   normalizeInatResponse,
   normalizeNominatimResult,
-  normalizeWikiSummary,
-  selectRoundAnimals
+  normalizeWikiSummary
 } from '../src/animalDiscovery.js';
 import { hasAnyOverlap, solveCardLayout } from '../src/layoutSolver.js';
 import {
@@ -26,26 +22,41 @@ import {
   normalizeGuess
 } from '../src/typingMatcher.js';
 import { createAnimalStickerDataUri, createAnimalStickerSvg } from '../src/stickers.js';
+import { MAP_TILE_PROVIDERS } from '../src/mapView.js';
+import { SoundController } from '../src/audio.js';
+import {
+  ANIMAL_SENTENCES,
+  getReadingSentence,
+  splitSentenceWords
+} from '../src/readingSentences.js';
 
 const REPO_ROOT = path.resolve(import.meta.dirname, '..');
 
-test('all 14 preset regions have >= 20 animals with valid coords and category diversity', () => {
-  assert.equal(PRESET_REGIONS.length, 14);
+test('all 16 preset regions (including Florida & Washington) have >= 20 animals inside bounds', () => {
+  assert.equal(PRESET_REGIONS.length, 16);
+  assert.equal(PRESET_REGIONS[0].id, 'united-states');
+  assert.equal(PRESET_REGIONS[1].id, 'florida');
+  assert.equal(PRESET_REGIONS[2].id, 'washington');
+
   for (const region of PRESET_REGIONS) {
     const pool = getBackupAnimalsForRegion(region.id);
-    assert.ok(pool.length >= 20, `${region.id} has only ${pool.length} animals`);
+    const minPool = region.id === 'florida' || region.id === 'washington' ? 22 : 20;
+    assert.ok(pool.length >= minPool, `${region.id} has only ${pool.length} animals (expected >= ${minPool})`);
 
     const categories = new Set();
     const [[south, west], [north, east]] = region.bounds;
     for (const animal of pool) {
       assert.ok(animal.id && typeof animal.id === 'string');
       assert.ok(isKidFriendlyName(animal.name), `Bad name: ${animal.name}`);
-      assert.ok(animal.lat >= south && animal.lat <= north, `${animal.name} lat out of bounds`);
-      assert.ok(animal.lng >= west && animal.lng <= east, `${animal.name} lng out of bounds`);
+      assert.ok(animal.lat >= south && animal.lat <= north, `${animal.name} lat out of bounds in ${region.id}`);
+      assert.ok(animal.lng >= west && animal.lng <= east, `${animal.name} lng out of bounds in ${region.id}`);
       categories.add(animal.category);
     }
     assert.ok(categories.size >= 2, `${region.id} should span >= 2 animal categories`);
   }
+
+  assert.ok(PRESET_REGIONS[1].boundaryPolygon.length >= 20);
+  assert.ok(PRESET_REGIONS[2].boundaryPolygon.length >= 18);
   assert.equal(getRegionById('nonexistent-id').id, 'united-states');
 });
 
@@ -69,9 +80,7 @@ test('typing matcher handles edge cases: case, hyphens, extra spaces, compact, p
     ['Gray Wolf', 'Grey Fox']
   );
 
-  // Already matched should not appear in prefix hints.
   assert.equal(findPrefixMatches('sea', round).length, 0);
-
   assert.equal(matchAnimalGuess('  giant  panda ', round).status, 'matched');
   assert.equal(matchAnimalGuess('giant-panda', round).status, 'matched');
   assert.equal(matchAnimalGuess('GIANTPANDA', round).status, 'matched');
@@ -81,11 +90,11 @@ test('typing matcher handles edge cases: case, hyphens, extra spaces, compact, p
   assert.equal(matchAnimalGuess('   ', round).status, 'none');
 });
 
-test('de-overlap layout solver guarantees 0 overlaps across all 14 preset regions at desktop and tablet viewports', () => {
+test('de-overlap layout solver guarantees 0 overlaps across all 16 preset regions at desktop and tablet viewports', () => {
   const viewports = [
-    { width: 928, height: 680, cardW: 108, cardH: 114 },
-    { width: 672, height: 600, cardW: 94, cardH: 102 },
-    { width: 520, height: 480, cardW: 94, cardH: 102 }
+    { width: 928, height: 610, cardW: 108, cardH: 114 },
+    { width: 672, height: 540, cardW: 94, cardH: 102 },
+    { width: 520, height: 460, cardW: 94, cardH: 102 }
   ];
 
   for (const region of PRESET_REGIONS) {
@@ -117,10 +126,10 @@ test('de-overlap layout solver guarantees 0 overlaps across all 14 preset region
   }
 });
 
-test('API discovery normalizes live results, avoids forbidden headers, and falls back gracefully on errors', async () => {
-  const seenFetchOptions = [];
+test('API discovery requests polygon_geojson, avoids forbidden headers, and falls back gracefully', async () => {
+  const seenFetchCalls = [];
   const mockFetchSuccess = async (url, opts) => {
-    seenFetchOptions.push({ url, opts });
+    seenFetchCalls.push({ url, opts });
     if (url.includes('inaturalist.org')) {
       return {
         ok: true,
@@ -169,7 +178,11 @@ test('API discovery normalizes live results, avoids forbidden headers, and falls
               lat: '35.6762',
               lon: '139.6503',
               display_name: 'Tokyo, Japan',
-              boundingbox: ['35.5', '35.8', '139.5', '139.9']
+              boundingbox: ['35.5', '35.8', '139.5', '139.9'],
+              geojson: {
+                type: 'Polygon',
+                coordinates: [[[139.5, 35.5], [139.9, 35.5], [139.9, 35.8], [139.5, 35.8], [139.5, 35.5]]]
+              }
             }
           ];
         }
@@ -190,15 +203,17 @@ test('API discovery normalizes live results, avoids forbidden headers, and falls
   const place = await geocodePlace('Tokyo', { fetchImpl: mockFetchSuccess });
   assert.equal(place.name, 'Tokyo');
   assert.equal(place.isCustom, true);
+  assert.equal(place.geojson?.type, 'Polygon');
+  assert.ok(
+    seenFetchCalls.some((c) => c.url.includes('polygon_geojson=1') && c.url.includes('polygon_threshold=0.02'))
+  );
 
-  // Verify zero forbidden headers (like User-Agent) in fetch calls.
-  for (const call of seenFetchOptions) {
+  for (const call of seenFetchCalls) {
     const headers = call.opts?.headers || {};
     assert.equal('User-Agent' in headers, false);
     assert.equal('user-agent' in headers, false);
   }
 
-  // Verify graceful fallback when APIs fail or throw.
   const mockFetchFail = async () => {
     throw new Error('Network unreachable');
   };
@@ -214,6 +229,75 @@ test('API discovery normalizes live results, avoids forbidden headers, and falls
   assert.equal(normalizeWikiSummary(null), null);
   assert.equal(normalizeNominatimResult([]), null);
   assert.deepEqual(normalizeInatResponse(null), []);
+});
+
+test('v1.1 Esri tile providers, branding, and watermark detector removal', () => {
+  assert.equal(
+    MAP_TILE_PROVIDERS.street.url,
+    'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}'
+  );
+  assert.equal(
+    MAP_TILE_PROVIDERS.atlas.url,
+    'https://server.arcgisonline.com/ArcGIS/rest/services/NatGeo_World_Map/MapServer/tile/{z}/{y}/{x}'
+  );
+  assert.equal(MAP_TILE_PROVIDERS.osm.url, 'https://tile.openstreetmap.org/{z}/{x}/{y}.png');
+
+  const mapViewSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/mapView.js'), 'utf8');
+  assert.equal(mapViewSrc.includes('isGrayscaleWatermarkTile'), false);
+
+  const indexHtml = fs.readFileSync(path.join(REPO_ROOT, 'index.html'), 'utf8');
+  assert.ok(indexHtml.includes("<h1>Alan's Map ABC</h1>"));
+  assert.ok(indexHtml.includes("<title>Alan's Map ABC — Animal Map Typing Game</title>"));
+});
+
+test('v1.1 readingSentences covers every animal across all 16 regions with clean 4-8 word sentences', () => {
+  for (const region of PRESET_REGIONS) {
+    const pool = getBackupAnimalsForRegion(region.id);
+    for (const animal of pool) {
+      assert.ok(
+        Object.prototype.hasOwnProperty.call(ANIMAL_SENTENCES, animal.name),
+        `Missing sentence for ${animal.name}`
+      );
+      const sentence = getReadingSentence(animal, region);
+      const words = splitSentenceWords(sentence);
+      assert.ok(words.length >= 4 && words.length <= 8, `"${sentence}" has ${words.length} words`);
+      assert.ok(/^[A-Z].*[.!]$/.test(sentence), `Sentence punctuation check failed: ${sentence}`);
+      assert.ok(!/\s{2,}/.test(sentence), `Extra whitespace in sentence: ${sentence}`);
+    }
+  }
+
+  assert.equal(getReadingSentence({ name: 'Alligator' }, { id: 'florida', name: 'Florida' }), 'Alligator lives in Florida.');
+  assert.equal(getReadingSentence({ name: 'Orca' }, { id: 'washington', name: 'Washington' }), 'Orca swims near Washington.');
+});
+
+test('v1.1 SoundController readSentenceWordByWord highlights sequentially and cancels cleanly', async () => {
+  const sound = new SoundController();
+  const seen = [];
+  let finishedCleanly = false;
+
+  await new Promise((resolve) => {
+    sound.readSentenceWordByWord(['Alligator', 'lives', 'in', 'Florida.'], {
+      onWordStart(idx) {
+        seen.push(idx);
+      },
+      onComplete(info) {
+        finishedCleanly = !info?.cancelled;
+        resolve();
+      }
+    });
+  });
+
+  assert.deepEqual(seen, [0, 1, 2, 3]);
+  assert.equal(finishedCleanly, true);
+
+  let cancelFlag = null;
+  sound.readSentenceWordByWord(['Orca', 'swims', 'near', 'Washington.'], {
+    onComplete(info) {
+      cancelFlag = Boolean(info?.cancelled);
+    }
+  });
+  sound.stopReading();
+  assert.equal(cancelFlag, true);
 });
 
 test('SVG sticker generator sanitizes unsafe characters and handles all categories', () => {

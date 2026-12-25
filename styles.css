@@ -351,12 +351,32 @@ body {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  flex-wrap: wrap;
+  gap: 10px;
   background: var(--bg-paper);
   border: 2px solid var(--border-soft);
   border-radius: 20px;
-  padding: 10px 18px;
+  padding: 10px 16px;
   box-shadow: var(--shadow-card);
+}
+
+.map-toolbar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.zoom-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-zoom {
+  min-width: 34px;
+  padding-left: 10px;
+  padding-right: 10px;
 }
 
 .map-region-title {
@@ -386,7 +406,7 @@ body {
 .map-stage {
   position: relative;
   flex: 1;
-  min-height: 460px;
+  min-height: 410px;
   border-radius: 26px;
   overflow: hidden;
   background: #dff4ff;
@@ -394,6 +414,88 @@ body {
   box-shadow: var(--shadow-card);
   --card-w: 108px;
   --card-h: 114px;
+}
+
+/* Reading Practice Bar */
+.reading-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-shrink: 0;
+  background: linear-gradient(180deg, #ffffff 0%, #fffaf0 100%);
+  border: 2px solid var(--border-soft);
+  border-radius: 20px;
+  padding: 10px 16px;
+  box-shadow: var(--shadow-card);
+}
+
+.reading-info {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.reading-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 4px 11px;
+  border-radius: 999px;
+  background: #fef3c7;
+  border: 1.5px solid #fcd34d;
+  color: #92400e;
+  font-family: var(--font-display);
+  font-size: 13px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.reading-sentence {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  padding: 4px 8px;
+  border-radius: 12px;
+  transition: background-color 0.15s ease;
+}
+
+.reading-sentence:hover {
+  background: #fef9c3;
+}
+
+.reading-placeholder {
+  font-size: 15px;
+  font-weight: 700;
+  color: var(--ink-muted);
+}
+
+.reading-word {
+  display: inline-block;
+  padding: 2px 7px;
+  border-radius: 10px;
+  font-family: var(--font-display);
+  font-size: 19px;
+  font-weight: 600;
+  color: var(--ink);
+  transition: transform 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+
+.reading-word.is-speaking {
+  background: #fde047;
+  color: #78350f;
+  transform: scale(1.1);
+  box-shadow: 0 3px 10px rgba(245, 158, 11, 0.35);
+}
+
+.reading-btn:disabled {
+  opacity: 0.52;
+  cursor: not-allowed;
+  transform: none;
 }
 
 .leaflet-canvas,

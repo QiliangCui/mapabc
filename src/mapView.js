@@ -5,40 +5,27 @@ import { isSafeHttpsUrl } from './animalDiscovery.js';
 import { formatAnimalLabel } from './typingMatcher.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const TILE_URL =
-  'https://{s}.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}{r}.png';
 
-function isGrayscaleWatermarkTile(tileImg) {
-  if (!tileImg || !tileImg.complete || !tileImg.naturalWidth) return false;
-  try {
-    const size = 32;
-    const canvas = document.createElement('canvas');
-    canvas.width = size;
-    canvas.height = size;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    if (!ctx) return false;
-    ctx.drawImage(tileImg, 0, 0, size, size);
-    const { data } = ctx.getImageData(0, 0, size, size);
-    let maxChroma = 0;
-    let nearWhite = 0;
-    const total = size * size;
-    for (let i = 0; i < data.length; i += 4) {
-      const r = data[i];
-      const g = data[i + 1];
-      const b = data[i + 2];
-      const chroma = Math.max(Math.abs(r - g), Math.abs(g - b), Math.abs(r - b));
-      if (chroma > maxChroma) maxChroma = chroma;
-      if (r >= 242 && g >= 242 && b >= 240 && chroma <= 4) {
-        nearWhite += 1;
-      }
-    }
-    // CartoDB "API KEY REQUIRED" watermark tile has neutral/slate-gray text (chroma <= 18)
-    // on a >70% near-white canvas, unlike colored pastel Voyager ocean/land tiles.
-    return maxChroma <= 18 && nearWhite >= total * 0.7;
-  } catch {
-    return false;
+export const MAP_TILE_PROVIDERS = {
+  street: {
+    id: 'street',
+    label: 'Street',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Street_Map/MapServer/tile/{z}/{y}/{x}',
+    maxZoom: 18
+  },
+  atlas: {
+    id: 'atlas',
+    label: 'Atlas',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/NatGeo_World_Map/MapServer/tile/{z}/{y}/{x}',
+    maxZoom: 16
+  },
+  osm: {
+    id: 'osm',
+    label: 'OpenStreetMap',
+    url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+    maxZoom: 18
   }
-}
+};
 
 export class MapView {
   constructor(elements, handlers = {}) {
@@ -52,6 +39,10 @@ export class MapView {
 
     this.leafletMap = null;
     this.tileLayer = null;
+    this.boundaryLayer = null;
+    this.mapStyle = 'street';
+    this.providerChain = ['street', 'atlas', 'osm'];
+    this.providerIndex = 0;
     this.tileErrors = 0;
     this.tileLoadedCount = 0;
     this.useFallbackTiles = false;
@@ -63,6 +54,12 @@ export class MapView {
     this.tileFallbackTimer = null;
 
     this._initMap();
+  }
+
+  _buildProviderChain(preferredStyle) {
+    return preferredStyle === 'atlas'
+      ? ['atlas', 'street', 'osm']
+      : ['street', 'atlas', 'osm'];
   }
 
   _initMap() {
@@ -82,42 +79,19 @@ export class MapView {
         attributionControl: false,
         scrollWheelZoom: false,
         doubleClickZoom: false,
-        dragging: false,
+        dragging: true,
         keyboard: false,
         boxZoom: false,
-        touchZoom: false,
+        touchZoom: true,
         worldCopyJump: false
       });
 
-      this.tileLayer = window.L.tileLayer(TILE_URL, {
-        subdomains: 'abcd',
-        maxZoom: 18,
-        crossOrigin: true
-      });
+      this.boundaryLayer = window.L.layerGroup().addTo(this.leafletMap);
+      this._attachTileLayer(this.providerChain[this.providerIndex]);
 
-      this.tileLayer.on('tileload', (event) => {
-        if (isGrayscaleWatermarkTile(event?.tile)) {
-          this.tileLayer?.setOpacity(0);
-          this._activateFallbackMap();
-          return;
-        }
-        this.tileLoadedCount += 1;
-        if (this.useFallbackTiles) {
-          this.useFallbackTiles = false;
-          this.tileLayer?.setOpacity(1);
-          this.fallbackSvgEl?.classList.remove('is-visible');
-          this.onTileStatusChange(false);
-        }
+      this.leafletMap.on('zoomend moveend', () => {
+        this.relayout();
       });
-
-      this.tileLayer.on('tileerror', () => {
-        this.tileErrors += 1;
-        if (this.tileErrors >= 3 && this.tileLoadedCount === 0) {
-          this._activateFallbackMap();
-        }
-      });
-
-      this.tileLayer.addTo(this.leafletMap);
 
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
         this._activateFallbackMap();
@@ -128,21 +102,139 @@ export class MapView {
     }
   }
 
+  _attachTileLayer(providerId) {
+    if (!this.leafletMap || typeof window === 'undefined' || !window.L) return;
+    const provider = MAP_TILE_PROVIDERS[providerId] || MAP_TILE_PROVIDERS.street;
+
+    if (this.tileLayer) {
+      this.tileLayer.off('tileload tileerror');
+      this.leafletMap.removeLayer(this.tileLayer);
+      this.tileLayer = null;
+    }
+
+    this.tileErrors = 0;
+    this.tileLoadedCount = 0;
+    this.tileLayer = window.L.tileLayer(provider.url, {
+      maxZoom: provider.maxZoom,
+      crossOrigin: true
+    });
+
+    this.tileLayer.on('tileload', () => {
+      this.tileLoadedCount += 1;
+      if (this.tileFallbackTimer) {
+        clearTimeout(this.tileFallbackTimer);
+        this.tileFallbackTimer = null;
+      }
+      if (this.useFallbackTiles) {
+        this.useFallbackTiles = false;
+        this.fallbackSvgEl?.classList.remove('is-visible');
+        this.onTileStatusChange(false, providerId);
+      }
+    });
+
+    this.tileLayer.on('tileerror', () => {
+      this.tileErrors += 1;
+      if (this.tileErrors >= 3 && this.tileLoadedCount === 0) {
+        this._advanceTileProvider();
+      }
+    });
+
+    this.tileLayer.addTo(this.leafletMap);
+  }
+
+  _advanceTileProvider() {
+    if (this.providerIndex + 1 < this.providerChain.length) {
+      this.providerIndex += 1;
+      this._attachTileLayer(this.providerChain[this.providerIndex]);
+      return;
+    }
+    this._activateFallbackMap();
+  }
+
   _activateFallbackMap() {
     this.useFallbackTiles = true;
     this.fallbackSvgEl?.classList.add('is-visible');
     this._renderFallbackSvg();
-    this.onTileStatusChange(true);
+    this.onTileStatusChange(true, 'offline');
   }
 
-  setRegion(region) {
-    this.currentRegion = region;
-    this.tileErrors = 0;
-    this.tileLoadedCount = 0;
+  getMapStyle() {
+    return this.mapStyle;
+  }
+
+  setMapStyle(style) {
+    const next = style === 'atlas' ? 'atlas' : 'street';
+    this.mapStyle = next;
+    this.providerChain = this._buildProviderChain(next);
+    this.providerIndex = 0;
+
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      this._activateFallbackMap();
+      return next;
+    }
+
+    if (this.leafletMap) {
+      this.useFallbackTiles = false;
+      this.fallbackSvgEl?.classList.remove('is-visible');
+      this._attachTileLayer(this.providerChain[0]);
+      this._scheduleTileSafetyTimer();
+      this.onTileStatusChange(false, next);
+    }
+    return next;
+  }
+
+  _scheduleTileSafetyTimer() {
     if (this.tileFallbackTimer) {
       clearTimeout(this.tileFallbackTimer);
       this.tileFallbackTimer = null;
     }
+    if (!this.leafletMap) return;
+    this.tileFallbackTimer = setTimeout(() => {
+      if (this.tileLoadedCount === 0 && !this.useFallbackTiles) {
+        this._activateFallbackMap();
+      }
+    }, 4500);
+  }
+
+  _renderBoundaryOverlay(region) {
+    if (!this.boundaryLayer || typeof window === 'undefined' || !window.L) return;
+    this.boundaryLayer.clearLayers();
+
+    const strokeColor = region?.color || '#0284c7';
+    if (Array.isArray(region?.boundaryPolygon) && region.boundaryPolygon.length >= 3) {
+      window.L.polygon(region.boundaryPolygon, {
+        color: strokeColor,
+        weight: 3,
+        opacity: 0.9,
+        fillColor: strokeColor,
+        fillOpacity: 0.09,
+        interactive: false
+      }).addTo(this.boundaryLayer);
+      return;
+    }
+
+    if (region?.geojson) {
+      try {
+        window.L.geoJSON(region.geojson, {
+          style: {
+            color: strokeColor,
+            weight: 3,
+            opacity: 0.9,
+            fillColor: strokeColor,
+            fillOpacity: 0.09
+          },
+          interactive: false
+        }).addTo(this.boundaryLayer);
+      } catch {
+        // Ignore malformed external GeoJSON polygons.
+      }
+    }
+  }
+
+  setRegion(region) {
+    this.currentRegion = region;
+    this.providerChain = this._buildProviderChain(this.mapStyle);
+    this.providerIndex = 0;
 
     if (this.leafletMap) {
       this.leafletMap.invalidateSize({ animate: false });
@@ -150,16 +242,41 @@ export class MapView {
         padding: [28, 28],
         animate: false
       });
-      this.tileFallbackTimer = setTimeout(() => {
-        if (this.tileLoadedCount === 0 && !this.useFallbackTiles) {
-          this._activateFallbackMap();
-        }
-      }, 2800);
+      this._renderBoundaryOverlay(region);
+      if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+        this._attachTileLayer(this.providerChain[0]);
+        this._scheduleTileSafetyTimer();
+      } else {
+        this._activateFallbackMap();
+      }
     }
 
     if (this.useFallbackTiles || !this.leafletMap) {
       this._renderFallbackSvg();
     }
+  }
+
+  zoomIn() {
+    if (!this.leafletMap) return;
+    this.leafletMap.zoomIn(1, { animate: false });
+    this.relayout();
+  }
+
+  zoomOut() {
+    if (!this.leafletMap) return;
+    this.leafletMap.zoomOut(1, { animate: false });
+    this.relayout();
+  }
+
+  resetView() {
+    if (this.leafletMap && this.currentRegion) {
+      this.leafletMap.invalidateSize({ animate: false });
+      this.leafletMap.fitBounds(this.currentRegion.bounds, {
+        padding: [28, 28],
+        animate: false
+      });
+    }
+    this.relayout();
   }
 
   setDisplayCase(displayCase) {
@@ -208,7 +325,6 @@ export class MapView {
     bg.setAttribute('fill', '#DFF4FF');
     this.fallbackSvgEl.appendChild(bg);
 
-    // Subtle ocean latitude/longitude curves for storybook atlas feel.
     for (let i = 1; i <= 4; i += 1) {
       const y = Math.round((height * i) / 5);
       const line = document.createElementNS(SVG_NS, 'line');
@@ -236,6 +352,23 @@ export class MapView {
       polygon.setAttribute('stroke-width', '2');
       polygon.setAttribute('stroke-linejoin', 'round');
       this.fallbackSvgEl.appendChild(polygon);
+    }
+
+    if (Array.isArray(this.currentRegion?.boundaryPolygon)) {
+      const points = this.currentRegion.boundaryPolygon
+        .map(([lat, lng]) => {
+          const pt = this._projectPoint(lat, lng);
+          return `${Math.round(pt.x)},${Math.round(pt.y)}`;
+        })
+        .join(' ');
+      const statePoly = document.createElementNS(SVG_NS, 'polygon');
+      statePoly.setAttribute('points', points);
+      statePoly.setAttribute('fill', this.currentRegion.color || '#38BDF8');
+      statePoly.setAttribute('fill-opacity', '0.14');
+      statePoly.setAttribute('stroke', this.currentRegion.color || '#0284C7');
+      statePoly.setAttribute('stroke-width', '3');
+      statePoly.setAttribute('stroke-linejoin', 'round');
+      this.fallbackSvgEl.appendChild(statePoly);
     }
   }
 
@@ -362,12 +495,6 @@ export class MapView {
 
     if (this.leafletMap) {
       this.leafletMap.invalidateSize({ animate: false });
-      if (this.currentRegion) {
-        this.leafletMap.fitBounds(this.currentRegion.bounds, {
-          padding: [28, 28],
-          animate: false
-        });
-      }
     }
 
     if (this.useFallbackTiles || !this.leafletMap) {

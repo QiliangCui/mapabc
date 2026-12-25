@@ -1,13 +1,14 @@
-# Map ABC
+# Alan's Map ABC
 
-**Map ABC** is an interactive English animal map typing game built with pure static HTML, CSS, and ES6 JavaScript for kids learning animals around the world and practicing typing their English names.
+**Alan's Map ABC** is an interactive English animal map typing and reading game built with pure static HTML, CSS, and ES6 JavaScript for kids learning animals around the world and practicing typing and reading simple English sentences.
 
 ## Features
 
-- **14 Preset Maps + Custom Place Search**: Choose from United States, China, North America, South America, Asia, Africa, Europe, Australia, Antarctica, Japan, Brazil, India, Canada, and Kenya, or search any custom place via OpenStreetMap Nominatim.
-- **Live Wildlife Discovery + Storybook Atlas Fallback**: Queries iNaturalist and Wikipedia REST APIs with CORS-safe browser `fetch()` calls and merges with a curated 20+ animal backup pool per region, plus an automatic pastel SVG map and inline SVG animal stickers when offline.
+- **16 Preset Maps + Custom Place Search**: Choose from United States, Florida, Washington, China, North America, South America, Asia, Africa, Europe, Australia, Antarctica, Japan, Brazil, India, Canada, and Kenya, or search any custom place via OpenStreetMap Nominatim.
+- **Detailed Esri Maps + State Outlines + Offline Atlas Fallback**: Displays Esri `World_Street_Map` and toggleable `NatGeo_World_Map` (`Map: Street / Atlas`), crisp boundary polygon overlays for Florida, Washington, and custom places, zoom/reset controls, and an automatic OpenStreetMap + pastel SVG atlas fallback when offline.
+- **Live Wildlife Discovery + Storybook Atlas Fallback**: Queries iNaturalist and Wikipedia REST APIs with CORS-safe browser `fetch()` calls and merges with a curated 22-animal backup pool per region, plus inline SVG animal stickers when photos fail or offline.
 - **Overlap-Free Map Cards**: Screen-space de-overlap layout solver ensures all 10 animal photos and English labels stay clearly visible with zero overlap at desktop and tablet viewports.
-- **Kid-Friendly Typing & Audio Rewards**: Auto-focused `#animal-input`, live prefix highlighting, case/space/hyphen-insensitive matching, Web Audio chimes, optional `en-US` speech pronunciation, `ABC / abc` display toggle, and a 3-option celebration screen after finding all 10 animals.
+- **Typing Rewards & Bottom Reading Practice Bar**: Auto-focused `#animal-input`, live prefix highlighting, case/space/hyphen-insensitive matching, Web Audio chimes, `ABC / abc` display toggle, a cozy Reading Practice Bar (`#reading-bar`) with click-to-read word-by-word highlighting, and a 3-option celebration screen after finding all 10 animals.
 
 ## Local Development & Testing
 

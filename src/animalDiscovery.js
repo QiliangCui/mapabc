@@ -157,6 +157,13 @@ export function normalizeNominatimResult(results) {
     .split(',')[0]
     .trim();
 
+  const geojson =
+    first?.geojson &&
+    (first.geojson.type === 'Polygon' || first.geojson.type === 'MultiPolygon') &&
+    Array.isArray(first.geojson.coordinates)
+      ? first.geojson
+      : null;
+
   return {
     id: `custom-${displayName.toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'place'}`,
     name: displayName || 'Custom Place',
@@ -166,6 +173,7 @@ export function normalizeNominatimResult(results) {
     bounds,
     center: [lat, lng],
     zoom: 5,
+    geojson,
     isCustom: true
   };
 }
@@ -314,7 +322,7 @@ export async function geocodePlace(query, options = {}) {
   if (!trimmed) return null;
   const fetchImpl = options.fetchImpl || fetch;
   const timeoutMs = options.timeoutMs ?? 4000;
-  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&q=${encodeURIComponent(
+  const url = `https://nominatim.openstreetmap.org/search?format=json&limit=1&polygon_geojson=1&polygon_threshold=0.02&q=${encodeURIComponent(
     trimmed
   )}`;
   const json = await fetchJsonWithTimeout(url, timeoutMs, fetchImpl);
