@@ -54,10 +54,16 @@ export class MapView {
     this.lastPlacements = new Map();
     this.tileFallbackTimer = null;
     this.baseZoom = null;
+    this._prevZoom = null;
+    this.viewportBounds = null;
+    this.fallbackZoomDelta = 0;
     this._suppressViewEvents = false;
     this._viewChangeTimer = null;
+    this._pendingChangeType = null;
+    this._lastWheelAt = 0;
 
     this._initMap();
+    this._bindStageControls();
   }
 
   _buildProviderChain(preferredStyle) {
@@ -79,6 +85,8 @@ export class MapView {
 
     try {
       this.leafletMap = window.L.map(this.leafletEl, {
+        minZoom: 2,
+        maxZoom: 16,
         zoomControl: false,
         attributionControl: false,
         scrollWheelZoom: false,
@@ -93,9 +101,33 @@ export class MapView {
       this.boundaryLayer = window.L.layerGroup().addTo(this.leafletMap);
       this._attachTileLayer(this.providerChain[this.providerIndex]);
 
-      this.leafletMap.on('zoomend moveend', () => {
+      this.leafletMap.on('zoomend', () => {
         this.relayout();
-        this._scheduleViewChange();
+        if (this._suppressViewEvents) return;
+        const currentZoom = this.leafletMap.getZoom();
+        if (!this._pendingChangeType && Number.isFinite(this._prevZoom) && Number.isFinite(currentZoom)) {
+          if (currentZoom > this._prevZoom) this._pendingChangeType = 'zoom-in';
+          else if (currentZoom < this._prevZoom) this._pendingChangeType = 'zoom-out';
+        }
+      });
+
+      this.leafletMap.on('moveend', () => {
+        this.relayout();
+        if (this._suppressViewEvents) return;
+        const currentZoom = this.leafletMap.getZoom();
+        let changeType = this._pendingChangeType;
+        if (!changeType) {
+          if (Number.isFinite(this._prevZoom) && Number.isFinite(currentZoom)) {
+            if (currentZoom > this._prevZoom) changeType = 'zoom-in';
+            else if (currentZoom < this._prevZoom) changeType = 'zoom-out';
+            else changeType = 'pan';
+          } else {
+            changeType = 'pan';
+          }
+        }
+        this._prevZoom = currentZoom;
+        this._pendingChangeType = null;
+        this._scheduleViewChange(changeType);
       });
 
       if (typeof navigator !== 'undefined' && navigator.onLine === false) {
@@ -107,28 +139,126 @@ export class MapView {
     }
   }
 
-  _scheduleViewChange() {
+  _bindStageControls() {
+    if (!this.stageEl) return;
+
+    this.stageEl.addEventListener(
+      'wheel',
+      (event) => {
+        event.preventDefault();
+        const now = Date.now();
+        if (now - this._lastWheelAt < 140) return;
+        this._lastWheelAt = now;
+        if (event.deltaY < 0) {
+          this.zoomIn();
+        } else if (event.deltaY > 0) {
+          this.zoomOut();
+        }
+      },
+      { passive: false }
+    );
+
+    this.stageEl.addEventListener('mousedown', (event) => {
+      if (event.button === 1) {
+        event.preventDefault();
+        return;
+      }
+      if (!this.leafletMap && event.button === 0 && !event.target.closest('.animal-card')) {
+        this._startFallbackDrag(event);
+      }
+    });
+
+    this.stageEl.addEventListener('auxclick', (event) => {
+      if (event.button !== 1) return;
+      event.preventDefault();
+      if (event.shiftKey) {
+        this.zoomOut();
+      } else {
+        this.zoomIn();
+      }
+    });
+  }
+
+  _startFallbackDrag(startEvent) {
+    if (!this.viewportBounds || !this.stageEl) return;
+    const rect = this.stageEl.getBoundingClientRect();
+    const width = Math.max(320, rect.width || 800);
+    const height = Math.max(300, rect.height || 560);
+    const startX = startEvent.clientX;
+    const startY = startEvent.clientY;
+    const startBounds = this.viewportBounds.map((pair) => [...pair]);
+    let moved = false;
+
+    const onMove = (moveEvent) => {
+      const dx = moveEvent.clientX - startX;
+      const dy = moveEvent.clientY - startY;
+      if (!moved && Math.hypot(dx, dy) < 5) return;
+      moved = true;
+      const [[s, w], [n, e]] = startBounds;
+      const lngDelta = -((dx / width) * (e - w));
+      const latDelta = (dy / height) * (n - s);
+      const nextW = Math.max(-178, Math.min(178 - (e - w), w + lngDelta));
+      const nextE = nextW + (e - w);
+      const nextS = Math.max(-82, Math.min(82 - (n - s), s + latDelta));
+      const nextN = nextS + (n - s);
+      this.viewportBounds = [
+        [nextS, nextW],
+        [nextN, nextE]
+      ];
+      this.relayout();
+    };
+
+    const onUp = () => {
+      window.removeEventListener('mousemove', onMove);
+      window.removeEventListener('mouseup', onUp);
+      if (moved) {
+        this._scheduleViewChange('pan');
+      }
+    };
+
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+  }
+
+  _scaleViewportBounds(factor) {
+    const base = this.viewportBounds || this.currentRegion?.bounds || [
+      [-60, -160],
+      [70, 160]
+    ];
+    const [[south, west], [north, east]] = base;
+    const centerLat = (south + north) / 2;
+    const centerLng = (west + east) / 2;
+    const halfLat = Math.max(0.75, Math.min(70, ((north - south) / 2) * factor));
+    const halfLng = Math.max(1.0, Math.min(150, ((east - west) / 2) * factor));
+    this.viewportBounds = [
+      [Math.max(-82, centerLat - halfLat), Math.max(-178, centerLng - halfLng)],
+      [Math.min(82, centerLat + halfLat), Math.min(178, centerLng + halfLng)]
+    ];
+  }
+
+  _scheduleViewChange(changeType = 'pan') {
     if (this._suppressViewEvents) return;
     if (this._viewChangeTimer) {
       clearTimeout(this._viewChangeTimer);
     }
     this._viewChangeTimer = setTimeout(() => {
       this._viewChangeTimer = null;
-      this._emitViewChange();
+      this._emitViewChange(changeType);
     }, 280);
   }
 
-  _emitViewChange() {
+  _emitViewChange(changeType = 'pan') {
     if (!this.stageEl) return;
     const rect = this.stageEl.getBoundingClientRect();
     const stageWidth = Math.max(320, Math.round(rect.width || 800));
     const stageHeight = Math.max(300, Math.round(rect.height || 560));
 
-    let zoomDelta = 0;
-    let visibleBounds = this.currentRegion?.bounds || [
-      [-60, -160],
-      [70, 160]
-    ];
+    let zoomDelta = this.fallbackZoomDelta;
+    let visibleBounds = this.viewportBounds ||
+      this.currentRegion?.bounds || [
+        [-60, -160],
+        [70, 160]
+      ];
 
     if (this.leafletMap) {
       const currentZoom = this.leafletMap.getZoom();
@@ -141,10 +271,12 @@ export class MapView {
           [b.getSouth(), b.getWest()],
           [b.getNorth(), b.getEast()]
         ];
+        this.viewportBounds = visibleBounds;
       }
     }
 
     this.onViewChange({
+      changeType,
       zoomDelta,
       visibleBounds,
       stageWidth,
@@ -283,6 +415,9 @@ export class MapView {
 
   setRegion(region) {
     this.currentRegion = region;
+    this.viewportBounds = region.bounds.map((pair) => [...pair]);
+    this.fallbackZoomDelta = 0;
+    this._pendingChangeType = null;
     this.providerChain = this._buildProviderChain(this.mapStyle);
     this.providerIndex = 0;
 
@@ -300,6 +435,7 @@ export class MapView {
           animate: false
         });
         this.baseZoom = this.leafletMap.getZoom();
+        this._prevZoom = this.baseZoom;
       } finally {
         this._suppressViewEvents = false;
       }
@@ -318,15 +454,67 @@ export class MapView {
   }
 
   zoomIn() {
-    if (!this.leafletMap) return;
-    this.leafletMap.zoomIn(1, { animate: false });
+    this._pendingChangeType = 'zoom-in';
+    if (this.leafletMap) {
+      const current = this.leafletMap.getZoom();
+      const maxZoom = this.leafletMap.getMaxZoom ? this.leafletMap.getMaxZoom() : 16;
+      if (current >= maxZoom) {
+        this._pendingChangeType = null;
+        return;
+      }
+      this.leafletMap.zoomIn(1, { animate: false });
+      return;
+    }
+
+    this.fallbackZoomDelta = Math.min(8, this.fallbackZoomDelta + 1);
+    this._scaleViewportBounds(0.72);
     this.relayout();
+    this._scheduleViewChange('zoom-in');
   }
 
   zoomOut() {
-    if (!this.leafletMap) return;
-    this.leafletMap.zoomOut(1, { animate: false });
+    this._pendingChangeType = 'zoom-out';
+    if (this.leafletMap) {
+      const current = this.leafletMap.getZoom();
+      const minZoom = this.leafletMap.getMinZoom ? this.leafletMap.getMinZoom() : 2;
+      if (current <= minZoom) {
+        this._pendingChangeType = null;
+        return;
+      }
+      this.leafletMap.zoomOut(1, { animate: false });
+      return;
+    }
+
+    this.fallbackZoomDelta = Math.max(-4, this.fallbackZoomDelta - 1);
+    this._scaleViewportBounds(1.38);
     this.relayout();
+    this._scheduleViewChange('zoom-out');
+  }
+
+  panHorizontal(direction) {
+    const dir = direction < 0 ? -1 : 1;
+    this._pendingChangeType = 'pan';
+
+    if (this.leafletMap) {
+      const width = Math.max(320, this.stageEl?.getBoundingClientRect().width || 800);
+      this.leafletMap.panBy([Math.round(width * 0.22) * dir, 0], { animate: false });
+      return;
+    }
+
+    const base = this.viewportBounds || this.currentRegion?.bounds || [
+      [-60, -160],
+      [70, 160]
+    ];
+    const [[south, west], [north, east]] = base;
+    const span = east - west;
+    const shift = span * 0.22 * dir;
+    const nextWest = Math.max(-178, Math.min(178 - span, west + shift));
+    this.viewportBounds = [
+      [south, nextWest],
+      [north, nextWest + span]
+    ];
+    this.relayout();
+    this._scheduleViewChange('pan');
   }
 
   resetView() {
@@ -334,6 +522,11 @@ export class MapView {
       clearTimeout(this._viewChangeTimer);
       this._viewChangeTimer = null;
     }
+    this.fallbackZoomDelta = 0;
+    if (this.currentRegion?.bounds) {
+      this.viewportBounds = this.currentRegion.bounds.map((pair) => [...pair]);
+    }
+
     if (this.leafletMap && this.currentRegion) {
       this._suppressViewEvents = true;
       try {
@@ -343,11 +536,13 @@ export class MapView {
           animate: false
         });
         this.baseZoom = this.leafletMap.getZoom();
+        this._prevZoom = this.baseZoom;
       } finally {
         this._suppressViewEvents = false;
       }
     }
     this.relayout();
+    this._scheduleViewChange('reset');
   }
 
   setDisplayCase(displayCase) {
@@ -374,10 +569,11 @@ export class MapView {
       }
     }
 
-    const bounds = this.currentRegion?.bounds || [
-      [-60, -160],
-      [70, 160]
-    ];
+    const bounds = this.viewportBounds ||
+      this.currentRegion?.bounds || [
+        [-60, -160],
+        [70, 160]
+      ];
     return projectLatLngToViewport(lat, lng, bounds, width, height);
   }
 
@@ -471,7 +667,14 @@ export class MapView {
 
     const stickerUri = createAnimalStickerDataUri(animal);
     let loadTimer = null;
-    let retriedWithoutCors = false;
+    let retriedWithCors = false;
+    let usedSecondaryPhoto = false;
+    let activeUrl = isSafeHttpsUrl(animal.photoUrl)
+      ? animal.photoUrl
+      : isSafeHttpsUrl(animal.fallbackPhotoUrl)
+        ? animal.fallbackPhotoUrl
+        : '';
+
     const applyStickerFallback = () => {
       if (loadTimer) {
         clearTimeout(loadTimer);
@@ -485,35 +688,59 @@ export class MapView {
       card.classList.add('is-sticker-photo');
     };
 
+    const retryWithCors = () => {
+      if (img.dataset.fallbackApplied === '1') return;
+      if (loadTimer) {
+        clearTimeout(loadTimer);
+        loadTimer = null;
+      }
+      if (retriedWithCors) {
+        if (!usedSecondaryPhoto && isSafeHttpsUrl(animal.fallbackPhotoUrl) && animal.fallbackPhotoUrl !== activeUrl) {
+          usedSecondaryPhoto = true;
+          activeUrl = animal.fallbackPhotoUrl;
+          img.crossOrigin = 'anonymous';
+          img.src = '';
+          img.src = activeUrl;
+          loadTimer = setTimeout(() => {
+            if (!img.complete || img.naturalWidth === 0) {
+              applyStickerFallback();
+            }
+          }, 4500);
+          return;
+        }
+        applyStickerFallback();
+        return;
+      }
+      if (!activeUrl) {
+        applyStickerFallback();
+        return;
+      }
+      retriedWithCors = true;
+      img.crossOrigin = 'anonymous';
+      img.src = '';
+      img.src = activeUrl;
+      loadTimer = setTimeout(() => {
+        if (!img.complete || img.naturalWidth === 0) {
+          retryWithCors();
+        }
+      }, 4500);
+    };
+
     img.addEventListener('load', () => {
       if (loadTimer) {
         clearTimeout(loadTimer);
         loadTimer = null;
       }
     });
-    img.addEventListener('error', () => {
-      if (
-        !retriedWithoutCors &&
-        img.dataset.fallbackApplied !== '1' &&
-        isSafeHttpsUrl(animal.photoUrl)
-      ) {
-        retriedWithoutCors = true;
-        img.removeAttribute('crossorigin');
-        img.crossOrigin = null;
-        img.src = animal.photoUrl;
-        return;
-      }
-      applyStickerFallback();
-    });
+    img.addEventListener('error', retryWithCors);
 
-    if (isSafeHttpsUrl(animal.photoUrl)) {
-      img.crossOrigin = 'anonymous';
-      img.src = animal.photoUrl;
+    if (activeUrl) {
+      img.src = activeUrl;
       loadTimer = setTimeout(() => {
         if (!img.complete || img.naturalWidth === 0) {
-          applyStickerFallback();
+          retryWithCors();
         }
-      }, 5000);
+      }, 2000);
     } else {
       applyStickerFallback();
     }
@@ -528,6 +755,9 @@ export class MapView {
 
     const label = document.createElement('span');
     label.className = 'card-label';
+    if (String(animal.name || '').trim().length >= 16) {
+      label.classList.add('is-long-name');
+    }
     label.textContent = formatAnimalLabel(animal.name, this.displayCase);
 
     card.appendChild(photoWrap);

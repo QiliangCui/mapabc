@@ -7,13 +7,13 @@ export function getCardDimensionsForCount(stageWidth, count = MIN_ANIMALS) {
 
   if (width < 740) {
     return dense
-      ? { width: 84, height: 92, dense: true }
-      : { width: 94, height: 102, dense: false };
+      ? { width: 88, height: 98, dense: true }
+      : { width: 98, height: 108, dense: false };
   }
 
   return dense
-    ? { width: 96, height: 104, dense: true }
-    : { width: 108, height: 114, dense: false };
+    ? { width: 102, height: 112, dense: true }
+    : { width: 114, height: 120, dense: false };
 }
 
 export function computeMaxNonOverlapSlots(

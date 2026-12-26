@@ -1,5 +1,11 @@
-import { getBackupAnimalsForRegion, getBackupAnimalsNearBounds } from './animalsData.js';
+import {
+  getBackupAnimalsForRegion,
+  getBackupAnimalsInBounds,
+  getBackupAnimalsNearBounds
+} from './animalsData.js';
 import { normalizeGuess, compactGuess } from './typingMatcher.js';
+
+const wikiSummaryCache = new Map();
 
 const BLOCKED_NAME_TERMS = new Set([
   'hybrid',
@@ -11,6 +17,17 @@ const BLOCKED_NAME_TERMS = new Set([
   'parasite',
   'larva'
 ]);
+
+const MONTESSORI_PRIORITY_PATTERNS = [
+  /\b(bald eagle|american bison|grizzly bear|american alligator|north american beaver|moose|raccoon|mountain lion|cougar|puma|american black bear|gray wolf|pronghorn|polar bear|coyote)\b/i,
+  /\b(orca|chinook salmon|roosevelt elk|harbor seal|sea otter|west indian manatee|florida panther|brown pelican|american flamingo|loggerhead sea turtle|florida black bear|american crocodile)\b/i,
+  /\b(jaguar|three-toed sloth|brown-throated sloth|llama|toco toucan|capybara|giant anteater|green anaconda|poison dart frog|spectacled bear|scarlet macaw|hyacinth macaw|alpaca|giant otter|spectacled caiman|howler monkey)\b/i,
+  /\b(african lion|african elephant|giraffe|plains zebra|hippopotamus|cheetah|mountain gorilla|black rhinoceros|chimpanzee|meerkat|african leopard|ring-tailed lemur|nile crocodile)\b/i,
+  /\b(giant panda|bengal tiger|siberian tiger|asian elephant|indian elephant|orangutan|snow leopard|indian rhinoceros|bactrian camel|red panda|indian peacock|komodo dragon|red-crowned crane|chinese alligator|japanese macaque)\b/i,
+  /\b(eurasian brown bear|red fox|european hedgehog|eurasian lynx|european badger|red deer|wild boar|reindeer|eurasian eagle-owl|atlantic puffin)\b/i,
+  /\b(red kangaroo|koala|platypus|tasmanian devil|common wombat|emu|short-beaked echidna|laughing kookaburra|sugar glider|saltwater crocodile|quokka)\b/i,
+  /\b(emperor penguin|adelie penguin|weddell seal|leopard seal|blue whale|wandering albatross|snow petrel)\b/i
+];
 
 export function isSafeHttpsUrl(rawUrl) {
   if (typeof rawUrl !== 'string' || !rawUrl.trim()) {
@@ -27,8 +44,8 @@ export function isSafeHttpsUrl(rawUrl) {
 export function isKidFriendlyName(name) {
   if (typeof name !== 'string') return false;
   const trimmed = name.trim();
-  if (trimmed.length < 3 || trimmed.length > 16) return false;
-  if (!/^[A-Za-z]+(?:[ -][A-Za-z]+){0,1}$/.test(trimmed)) return false;
+  if (trimmed.length < 3 || trimmed.length > 28) return false;
+  if (!/^[A-Za-z]+(?:[ -][A-Za-z]+){0,3}$/.test(trimmed)) return false;
 
   const words = trimmed.toLowerCase().split(/[ -]+/);
   return words.every((word) => word.length >= 2 && !BLOCKED_NAME_TERMS.has(word));
@@ -66,9 +83,18 @@ export function isDolphinAnimal(animal) {
   return Boolean(/\bdolphin\b/i.test(String(animal?.name || '')) && !animal?.isBorrowedFallback);
 }
 
+export function isMontessoriAnimal(animal) {
+  if (!animal || animal.isBorrowedFallback) return false;
+  if (animal.montessori) return true;
+  const name = String(animal.name || '').trim();
+  return MONTESSORI_PRIORITY_PATTERNS.some((pattern) => pattern.test(name));
+}
+
 export function compareByPopularity(a, b) {
   const dolphinDiff = Number(isDolphinAnimal(b)) - Number(isDolphinAnimal(a));
   if (dolphinDiff !== 0) return dolphinDiff;
+  const montessoriDiff = Number(isMontessoriAnimal(b)) - Number(isMontessoriAnimal(a));
+  if (montessoriDiff !== 0) return montessoriDiff;
   const popDiff = (Number(b?.popularity) || 0) - (Number(a?.popularity) || 0);
   if (popDiff !== 0) return popDiff;
   const obsDiff = (Number(b?.observationCount) || 0) - (Number(a?.observationCount) || 0);
@@ -249,6 +275,7 @@ export function selectRoundAnimals({
           Number(existing.popularity) || 0,
           Number(animal.popularity) || 0
         ),
+        montessori: Boolean(existing.montessori || animal.montessori),
         isBorrowedFallback: Boolean(existing.isBorrowedFallback && animal.isBorrowedFallback),
         source: animal.photoUrl ? animal.source || existing.source : existing.source
       });
@@ -312,11 +339,8 @@ export async function fetchInatSpecies(bounds, options = {}) {
 
 export async function fetchWikiSummary(wikiTitle, options = {}) {
   if (!wikiTitle) return null;
-  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
-    return null;
-  }
   const fetchImpl = options.fetchImpl || fetch;
-  const timeoutMs = options.timeoutMs ?? 1800;
+  const timeoutMs = options.timeoutMs ?? 3500;
   let decoded = wikiTitle;
   try {
     decoded = decodeURIComponent(wikiTitle);
@@ -324,9 +348,22 @@ export async function fetchWikiSummary(wikiTitle, options = {}) {
     decoded = wikiTitle;
   }
   const safeTitle = encodeURIComponent(decoded);
+
+  if (options.useCache !== false && wikiSummaryCache.has(safeTitle)) {
+    return wikiSummaryCache.get(safeTitle);
+  }
+
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return null;
+  }
+
   const url = `https://en.wikipedia.org/api/rest_v1/page/summary/${safeTitle}`;
   const json = await fetchJsonWithTimeout(url, timeoutMs, fetchImpl);
-  return normalizeWikiSummary(json);
+  const summary = normalizeWikiSummary(json);
+  if (summary?.photoUrl && options.useCache !== false) {
+    wikiSummaryCache.set(safeTitle, summary);
+  }
+  return summary;
 }
 
 export async function geocodePlace(query, options = {}) {
@@ -365,20 +402,110 @@ export async function discoverAnimalsForRegion(region, options = {}) {
     rng: options.rng
   });
 
-  // Enrich any backup animals that lack a live photo with Wikipedia REST thumbnails in parallel.
+  // Enrich any backup animals that lack a live photo (or use static.inaturalist.org) with cached Wikipedia REST thumbnails.
   if (!options.offlineOnly && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
     const enrichTasks = selected.map(async (animal) => {
-      if (animal.photoUrl || !animal.wikiTitle) return animal;
+      if (!animal.wikiTitle) return animal;
+      const needsFallback =
+        !animal.photoUrl || animal.photoUrl.includes('static.inaturalist.org');
+      if (!needsFallback) return animal;
       const summary = await fetchWikiSummary(animal.wikiTitle, {
         fetchImpl: options.fetchImpl,
-        timeoutMs: options.wikiTimeoutMs ?? 1800
+        timeoutMs: options.wikiTimeoutMs ?? 3500
       });
       if (summary?.photoUrl) {
-        return { ...animal, photoUrl: summary.photoUrl };
+        return animal.photoUrl
+          ? { ...animal, fallbackPhotoUrl: summary.photoUrl }
+          : { ...animal, photoUrl: summary.photoUrl };
       }
       return animal;
     });
     const enriched = await Promise.all(enrichTasks);
+    return {
+      animals: enriched,
+      usedLiveApi: liveAnimals.length > 0 || enriched.some((a) => Boolean(a.photoUrl))
+    };
+  }
+
+  return {
+    animals: selected,
+    usedLiveApi: false
+  };
+}
+
+function padBounds(bounds, ratio = 0.08) {
+  const [[south, west], [north, east]] = bounds;
+  const latPad = Math.max(0.2, Math.abs(north - south) * ratio);
+  const lngPad = Math.max(0.2, Math.abs(east - west) * ratio);
+  return [
+    [Math.max(-82, south - latPad), Math.max(-175, west - lngPad)],
+    [Math.min(82, north + latPad), Math.min(175, east + lngPad)]
+  ];
+}
+
+export async function discoverAnimalsForViewport(bounds, options = {}) {
+  if (!Array.isArray(bounds) || bounds.length !== 2) {
+    return { animals: [], usedLiveApi: false };
+  }
+  const count = options.count ?? 10;
+  const avoidNames = options.avoidNames || [];
+  const paddedBounds = padBounds(bounds, 0.08);
+  const preferredRegionId = options.preferredRegionId || null;
+
+  const inBoundsBackup = getBackupAnimalsInBounds(paddedBounds, preferredRegionId);
+  const backupMap = new Map();
+  for (const animal of inBoundsBackup) {
+    const key = compactGuess(animal.name);
+    if (key && !backupMap.has(key)) {
+      backupMap.set(key, animal);
+    }
+  }
+
+  if (backupMap.size < count) {
+    const nearFallback = getBackupAnimalsNearBounds(paddedBounds);
+    for (const animal of nearFallback) {
+      const key = compactGuess(animal.name);
+      if (key && !backupMap.has(key)) {
+        backupMap.set(key, animal);
+      }
+    }
+  }
+
+  const backupAnimals = Array.from(backupMap.values());
+  let liveAnimals = [];
+  if (!options.offlineOnly) {
+    liveAnimals = await fetchInatSpecies(paddedBounds, {
+      fetchImpl: options.fetchImpl,
+      timeoutMs: options.inatTimeoutMs ?? 2200,
+      perPage: 60,
+      habitatAnchors: backupAnimals
+    });
+  }
+
+  const selected = selectRoundAnimals({
+    liveAnimals,
+    backupAnimals,
+    avoidNames,
+    count
+  });
+
+  if (!options.offlineOnly && (typeof navigator === 'undefined' || navigator.onLine !== false)) {
+    const enriched = await Promise.all(
+      selected.map(async (animal) => {
+        if (!animal.wikiTitle) return animal;
+        const needsFallback =
+          !animal.photoUrl || animal.photoUrl.includes('static.inaturalist.org');
+        if (!needsFallback) return animal;
+        const summary = await fetchWikiSummary(animal.wikiTitle, {
+          fetchImpl: options.fetchImpl,
+          timeoutMs: options.wikiTimeoutMs ?? 3500
+        });
+        if (!summary?.photoUrl) return animal;
+        return animal.photoUrl
+          ? { ...animal, fallbackPhotoUrl: summary.photoUrl }
+          : { ...animal, photoUrl: summary.photoUrl };
+      })
+    );
     return {
       animals: enriched,
       usedLiveApi: liveAnimals.length > 0 || enriched.some((a) => Boolean(a.photoUrl))
@@ -452,9 +579,9 @@ export async function discoverMoreAnimalsForBounds(bounds, options = {}) {
       selected.map(async (animal) => {
         if (animal.photoUrl || !animal.wikiTitle) return animal;
         const summary = await fetchWikiSummary(animal.wikiTitle, {
-          fetchImpl: options.fetchImpl,
-          timeoutMs: options.wikiTimeoutMs ?? 1800
-        });
+        fetchImpl: options.fetchImpl,
+        timeoutMs: options.wikiTimeoutMs ?? 3500
+      });
         return summary?.photoUrl ? { ...animal, photoUrl: summary.photoUrl } : animal;
       })
     );
