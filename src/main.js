@@ -5,7 +5,7 @@ import {
 } from './regions.js';
 import {
   discoverAnimalsForRegion,
-  discoverMoreAnimalsForBounds,
+  discoverAnimalsForViewport,
   geocodePlace
 } from './animalDiscovery.js';
 import {
@@ -82,7 +82,8 @@ const state = {
   readingWords: [],
   isReading: false,
   spotlightTimer: null,
-  spellingAnimal: null
+  spellingAnimal: null,
+  matchedNames: new Set()
 };
 
 const mapView = new MapView(
@@ -429,61 +430,88 @@ function closeCompletionModal() {
   elements.completionModal.hidden = true;
 }
 
-async function handleMapViewChange({ zoomDelta, visibleBounds, stageWidth, stageHeight }) {
-  if (zoomDelta <= 0 || state.animals.length === 0 || state.animals.length >= MAX_ANIMALS) {
-    return;
-  }
-  if (!elements.completionModal.hidden) return;
+async function handleMapViewChange({ changeType, zoomDelta, visibleBounds, stageWidth, stageHeight }) {
+  if (state.animals.length === 0) return;
+  if (!elements.completionModal.hidden || !elements.mapPickerModal.hidden) return;
 
-  const desiredCount = computeTargetAnimalCount({
+  const roundAtStart = state.roundToken;
+  const zoomAtStart = ++state.zoomToken;
+  const targetCount = computeTargetAnimalCount({
     stageWidth,
     stageHeight,
     regionBounds: visibleBounds,
     zoomDelta
   });
-  const needed = Math.min(MAX_ANIMALS, desiredCount) - state.animals.length;
-  if (needed <= 0) return;
 
-  const roundAtStart = state.roundToken;
-  const zoomAtStart = ++state.zoomToken;
-
-  const more = await discoverMoreAnimalsForBounds(visibleBounds, {
-    existingAnimals: state.animals,
-    region: state.region,
-    count: needed
+  const preferredRegionId = state.region?.isCustom ? null : state.region?.id;
+  const result = await discoverAnimalsForViewport(visibleBounds, {
+    preferredRegionId,
+    count: targetCount
   });
 
   if (
     roundAtStart !== state.roundToken ||
     zoomAtStart !== state.zoomToken ||
-    !elements.completionModal.hidden
+    !elements.completionModal.hidden ||
+    !elements.mapPickerModal.hidden
   ) {
     return;
   }
 
-  const existingKeys = new Set(state.animals.map((a) => compactGuess(a.name)));
-  const remainingRoom = Math.max(0, MAX_ANIMALS - state.animals.length);
-  const toAdd = [];
-  for (const animal of more) {
-    if (toAdd.length >= remainingRoom) break;
+  const [[south, west], [north, east]] = visibleBounds;
+  const inBoundsMatched = state.animals.filter(
+    (a) =>
+      a.matched &&
+      a.lat >= south &&
+      a.lat <= north &&
+      a.lng >= west &&
+      a.lng <= east
+  );
+
+  const nextMap = new Map();
+  for (const animal of result.animals) {
     const key = compactGuess(animal.name);
-    if (!key || existingKeys.has(key)) continue;
-    existingKeys.add(key);
-    toAdd.push({ ...animal, matched: false });
+    if (!key || nextMap.has(key)) continue;
+    nextMap.set(key, {
+      ...animal,
+      matched: state.matchedNames.has(key)
+    });
   }
 
-  if (toAdd.length === 0) return;
+  for (const matchedAnimal of inBoundsMatched) {
+    const key = compactGuess(matchedAnimal.name);
+    if (nextMap.has(key)) continue;
+    if (nextMap.size >= MAX_ANIMALS) {
+      const entries = Array.from(nextMap.entries()).reverse();
+      const dropCandidate = entries.find(([, val]) => !val.matched);
+      if (dropCandidate) {
+        nextMap.delete(dropCandidate[0]);
+      } else {
+        break;
+      }
+    }
+    nextMap.set(key, { ...matchedAnimal, matched: true });
+  }
 
-  state.animals.push(...toAdd);
-  const appended = mapView.appendAnimals(toAdd);
-  if (appended.length > 0) {
-    renderProgress();
-    updateMapStatusPill();
-    if (!elements.animalInput.value.trim() && !state.spellingAnimal) {
-      setHint(
-        `Zoomed in! ${appended.length} more animal${appended.length > 1 ? 's' : ''} appeared (${state.animals.length} total)!`,
-        'is-match-preview'
-      );
+  state.animals = Array.from(nextMap.values()).slice(0, MAX_ANIMALS);
+  mapView.renderAnimals(state.animals);
+  if (elements.animalInput.value.trim()) {
+    const prefixMatches = findPrefixMatches(elements.animalInput.value, state.animals);
+    mapView.updateCardStates(state.animals, new Set(prefixMatches.map((a) => a.id)));
+  }
+  renderProgress();
+  updateMapStatusPill();
+
+  if (!elements.animalInput.value.trim() && !state.spellingAnimal) {
+    const total = state.animals.length;
+    if (changeType === 'zoom-in') {
+      setHint(`Zoomed in! Showing ${total} animals in this view.`, 'is-match-preview');
+    } else if (changeType === 'zoom-out') {
+      setHint(`Zoomed out! Showing ${total} animals on the map.`, 'is-match-preview');
+    } else if (changeType === 'pan') {
+      setHint(`Moved map! Showing ${total} animals in this area.`, 'is-match-preview');
+    } else if (changeType === 'reset') {
+      setHint(`Reset map view! Showing ${total} animals.`, 'is-match-preview');
     }
   }
 }
@@ -491,6 +519,7 @@ async function handleMapViewChange({ zoomDelta, visibleBounds, stageWidth, stage
 async function loadRegion(region, options = {}) {
   const token = ++state.roundToken;
   state.zoomToken += 1;
+  state.matchedNames.clear();
   state.region = region;
   closeCompletionModal();
   clearReadingSentence();
@@ -530,6 +559,7 @@ async function loadRegion(region, options = {}) {
 
 function resetCurrentRound() {
   state.zoomToken += 1;
+  state.matchedNames.clear();
   closeCompletionModal();
   clearReadingSentence();
   state.animals = state.animals.map((animal) => ({ ...animal, matched: false }));
@@ -542,6 +572,7 @@ function resetCurrentRound() {
 
 function handleAnimalMatch(matchedAnimal) {
   matchedAnimal.matched = true;
+  state.matchedNames.add(compactGuess(matchedAnimal.name));
   elements.animalInput.value = '';
 
   const coords = mapView.celebrateCard(matchedAnimal.id);
@@ -752,6 +783,34 @@ function wireEvents() {
   elements.btnZoomReset?.addEventListener('click', () => {
     mapView.resetView();
     focusInput();
+  });
+
+  document.addEventListener('keydown', (event) => {
+    if (
+      !elements.mapPickerModal.hidden ||
+      !elements.completionModal.hidden ||
+      document.activeElement === elements.placeSearchInput
+    ) {
+      return;
+    }
+
+    if (event.key === 'ArrowLeft') {
+      event.preventDefault();
+      mapView.panHorizontal(-1);
+      focusInput();
+    } else if (event.key === 'ArrowRight') {
+      event.preventDefault();
+      mapView.panHorizontal(1);
+      focusInput();
+    } else if (event.key === 'ArrowUp') {
+      event.preventDefault();
+      mapView.zoomIn();
+      focusInput();
+    } else if (event.key === 'ArrowDown') {
+      event.preventDefault();
+      mapView.zoomOut();
+      focusInput();
+    }
   });
 
   elements.btnReadSentence?.addEventListener('click', () => {

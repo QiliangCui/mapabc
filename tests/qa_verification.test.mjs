@@ -10,8 +10,25 @@ import {
   projectLatLngToViewport
 } from '../src/regions.js';
 import {
+  compareByPopularity,
+  discoverAnimalsForRegion,
+  discoverAnimalsForViewport,
+  discoverMoreAnimalsForBounds,
+  fetchWikiSummary,
+  geocodePlace,
+  isDolphinAnimal,
+  isKidFriendlyName,
+  isMontessoriAnimal,
+  normalizeInatResponse,
+  normalizeNominatimResult,
+  normalizeWikiSummary,
+  selectRoundAnimals,
+  sortAnimalsByPopularity
+} from '../src/animalDiscovery.js';
+import {
   REGION_ANIMALS,
   getBackupAnimalsForRegion,
+  getBackupAnimalsInBounds,
   getBackupAnimalsNearBounds
 } from '../src/animalsData.js';
 import {
@@ -23,19 +40,6 @@ import {
   hasAnyOverlap,
   solveCardLayout
 } from '../src/layoutSolver.js';
-import {
-  compareByPopularity,
-  discoverAnimalsForRegion,
-  discoverMoreAnimalsForBounds,
-  geocodePlace,
-  isDolphinAnimal,
-  isKidFriendlyName,
-  normalizeInatResponse,
-  normalizeNominatimResult,
-  normalizeWikiSummary,
-  selectRoundAnimals,
-  sortAnimalsByPopularity
-} from '../src/animalDiscovery.js';
 import {
   compactGuess,
   findPrefixMatches,
@@ -67,15 +71,15 @@ test('all 17 preset regions (including Florida, Washington, Amazon Forest) have 
 
   for (const region of PRESET_REGIONS) {
     const pool = getBackupAnimalsForRegion(region.id);
-    const minPool =
-      region.id === 'florida' || region.id === 'washington' || region.id === 'amazon-forest' ? 22 : 20;
-    assert.ok(pool.length >= minPool, `${region.id} has only ${pool.length} animals (expected >= ${minPool})`);
+    assert.ok(pool.length >= 22, `${region.id} has only ${pool.length} animals (expected >= 22)`);
 
     const categories = new Set();
     const [[south, west], [north, east]] = region.bounds;
     for (const animal of pool) {
       assert.ok(animal.id && typeof animal.id === 'string');
+      assert.ok(animal.name.length <= 28, `Name too long in ${region.id}: ${animal.name}`);
       assert.ok(isKidFriendlyName(animal.name), `Bad name: ${animal.name}`);
+      assert.ok(animal.wikiTitle && typeof animal.wikiTitle === 'string', `Missing wikiTitle: ${animal.name}`);
       assert.ok(animal.lat >= south && animal.lat <= north, `${animal.name} lat out of bounds in ${region.id}`);
       assert.ok(animal.lng >= west && animal.lng <= east, `${animal.name} lng out of bounds in ${region.id}`);
       categories.add(animal.category);
@@ -295,7 +299,7 @@ test('v1.1 readingSentences covers every animal across all 16 regions with clean
     }
   }
 
-  assert.equal(getReadingSentence({ name: 'Alligator' }, { id: 'florida', name: 'Florida' }), 'Alligator lives in Florida.');
+  assert.equal(getReadingSentence({ name: 'American Alligator' }, { id: 'florida', name: 'Florida' }), 'American Alligator lives in Florida.');
   assert.equal(getReadingSentence({ name: 'Orca' }, { id: 'washington', name: 'Washington' }), 'Orca swims near Washington.');
 });
 
@@ -547,19 +551,19 @@ test('v1.5 Amazon Forest, smart preset search, popularity sorting, and AC-37 dol
   );
   assert.deepEqual(inat.map((a) => a.name), ['Spinner Dolphin', 'Red Fox']);
 
-  // Top deterministic orders with Dolphin #0 in dolphin areas
+  // Top deterministic orders with Dolphin #0 + Montessori priority
   const us = await discoverAnimalsForRegion(PRESET_REGIONS[0], { offlineOnly: true, count: 4 });
-  assert.deepEqual(us.animals.map((a) => a.name), ['Dolphin', 'Bald Eagle', 'Bison', 'Grizzly Bear']);
+  assert.deepEqual(us.animals.map((a) => a.name), ['Bottlenose Dolphin', 'Bald Eagle', 'American Bison', 'Grizzly Bear']);
 
   const aus = await discoverAnimalsForRegion(getRegionById('australia'), { offlineOnly: true, count: 5 });
-  assert.deepEqual(aus.animals.map((a) => a.name), ['Dolphin', 'Kangaroo', 'Koala', 'Wombat', 'Platypus']);
+  assert.deepEqual(aus.animals.map((a) => a.name), ['Bottlenose Dolphin', 'Red Kangaroo', 'Koala', 'Platypus', 'Tasmanian Devil']);
 
   const amz = await discoverAnimalsForRegion(amazon, { offlineOnly: true, count: 5 });
-  assert.deepEqual(amz.animals.map((a) => a.name), ['River Dolphin', 'Jaguar', 'Sloth', 'Toucan', 'Macaw']);
+  assert.deepEqual(amz.animals.map((a) => a.name), ['Amazon River Dolphin', 'Jaguar', 'Three-Toed Sloth', 'Toco Toucan', 'Scarlet Macaw']);
 
   // Coastal pools have Dolphin inside bounds; non-dolphin pools stay clean
   for (const coastalId of ['united-states', 'north-america', 'europe', 'africa', 'asia']) {
-    assert.ok(REGION_ANIMALS[coastalId].some((a) => a.name === 'Dolphin'), `Missing Dolphin in ${coastalId}`);
+    assert.ok(REGION_ANIMALS[coastalId].some((a) => /\bdolphin\b/i.test(a.name)), `Missing Dolphin in ${coastalId}`);
   }
   for (const nonDolphinId of ['antarctica', 'canada', 'washington', 'kenya']) {
     assert.equal(REGION_ANIMALS[nonDolphinId].some((a) => /\bdolphin\b/i.test(a.name)), false);
@@ -571,9 +575,91 @@ test('v1.5 Amazon Forest, smart preset search, popularity sorting, and AC-37 dol
     avoidNames: amz.animals.map((a) => a.name),
     count: 3
   });
-  assert.deepEqual(nextAmz.map((a) => a.name), ['Capybara', 'Anaconda', 'Piranha']);
+  assert.deepEqual(nextAmz.map((a) => a.name), ['Capybara', 'Green Anaconda', 'Poison Dart Frog']);
   assert.ok(compareByPopularity({ name: 'Dolphin' }, { name: 'Lion', popularity: 999999 }) < 0);
   assert.equal(sortAnimalsByPopularity([{ name: 'Dolphin', isBorrowedFallback: true }, { name: 'Fox', popularity: 500 }])[0].name, 'Fox');
+});
+
+test('v1.6 Montessori priority, full species names, Wiki cache, wheel/arrow controls, and viewport refresh', async () => {
+  assert.deepEqual(getCardDimensionsForCount(900, 10), { width: 114, height: 120, dense: false });
+  assert.deepEqual(getCardDimensionsForCount(900, 14), { width: 102, height: 112, dense: true });
+  assert.deepEqual(getCardDimensionsForCount(680, 10), { width: 98, height: 108, dense: false });
+  assert.deepEqual(getCardDimensionsForCount(680, 16), { width: 88, height: 98, dense: true });
+
+  assert.equal(isKidFriendlyName('Sulphur-Crested Cockatoo'), true);
+  assert.equal(isKidFriendlyName('Japanese Giant Salamander'), true);
+  assert.equal(isKidFriendlyName('X'.repeat(29)), false);
+
+  assert.equal(isMontessoriAnimal({ name: 'Tasmanian Devil', montessori: true }), true);
+  assert.equal(isMontessoriAnimal({ name: 'Pronghorn' }), true);
+  assert.equal(isMontessoriAnimal({ name: 'Koala', isBorrowedFallback: true }), false);
+  assert.equal(isMontessoriAnimal({ name: 'Unlisted Beetle' }), false);
+
+  const ranked = sortAnimalsByPopularity([
+    { name: 'Unlisted Beetle', popularity: 999999, observationCount: 999 },
+    { name: 'Red Kangaroo', montessori: true, popularity: 100, observationCount: 10 },
+    { name: 'Bottlenose Dolphin', popularity: 1, observationCount: 1 }
+  ]);
+  assert.deepEqual(ranked.map((a) => a.name), ['Bottlenose Dolphin', 'Red Kangaroo', 'Unlisted Beetle']);
+
+  assert.ok(REGION_ANIMALS.australia.some((a) => a.name === 'Tasmanian Devil' && a.montessori));
+  assert.ok(REGION_ANIMALS['united-states'].some((a) => a.name === 'Pronghorn' && a.montessori));
+  assert.ok(REGION_ANIMALS.washington.some((a) => a.name === 'Raccoon' && a.montessori));
+  assert.ok(REGION_ANIMALS['south-america'].some((a) => a.name === 'Spectacled Bear' && a.montessori));
+  assert.ok(REGION_ANIMALS.europe.some((a) => a.name === 'Eurasian Eagle-Owl' && a.montessori));
+
+  assert.equal(
+    getReadingSentence({ name: 'American Alligator' }, getRegionById('florida')),
+    'American Alligator lives in Florida.'
+  );
+
+  // Wiki cache deduplication
+  let calls = 0;
+  const mockWikiFetch = async () => {
+    calls += 1;
+    return {
+      ok: true,
+      async json() {
+        return { title: 'Test', thumbnail: { source: 'https://upload.wikimedia.org/test_cache.jpg' } };
+      }
+    };
+  };
+  const r1 = await fetchWikiSummary('Cache_Verify_Animal', { fetchImpl: mockWikiFetch });
+  const r2 = await fetchWikiSummary('Cache_Verify_Animal', { fetchImpl: mockWikiFetch });
+  assert.equal(calls, 1);
+  assert.equal(r1.photoUrl, r2.photoUrl);
+
+  // getBackupAnimalsInBounds deduplication by name and wikiTitle
+  const inBounds = getBackupAnimalsInBounds(PRESET_REGIONS[3].bounds, 'amazon-forest');
+  const seenN = new Set();
+  const seenW = new Set();
+  for (const a of inBounds) {
+    assert.ok(!seenN.has(compactGuess(a.name)));
+    assert.ok(!seenW.has(a.wikiTitle.toLowerCase()));
+    seenN.add(compactGuess(a.name));
+    seenW.add(a.wikiTitle.toLowerCase());
+  }
+
+  const vp = await discoverAnimalsForViewport(PRESET_REGIONS[2].bounds, {
+    preferredRegionId: 'washington',
+    count: 10,
+    offlineOnly: true
+  });
+  assert.equal(vp.animals.length, 10);
+  assert.equal(vp.animals[0].name, 'Orca');
+
+  // Verify scrollWheelZoom: false, 2-step image loader, wheel/auxclick/panHorizontal, and Arrow keys
+  const mapViewSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/mapView.js'), 'utf8');
+  const mainSrc = fs.readFileSync(path.join(REPO_ROOT, 'src/main.js'), 'utf8');
+  const stylesSrc = fs.readFileSync(path.join(REPO_ROOT, 'styles.css'), 'utf8');
+  assert.ok(mapViewSrc.includes('scrollWheelZoom: false'));
+  assert.ok(mapViewSrc.includes('retryWithCors'));
+  assert.ok(mapViewSrc.includes("img.crossOrigin = 'anonymous'"));
+  assert.ok(mapViewSrc.includes('panHorizontal('));
+  assert.ok(mapViewSrc.includes("'auxclick'"));
+  assert.ok(mainSrc.includes("'ArrowLeft'") && mainSrc.includes("'ArrowRight'"));
+  assert.ok(mainSrc.includes("'ArrowUp'") && mainSrc.includes("'ArrowDown'"));
+  assert.ok(stylesSrc.includes('.card-label.is-long-name'));
 });
 
 test('static hygiene: relative paths, no XSS sinks, and no forbidden headers', () => {

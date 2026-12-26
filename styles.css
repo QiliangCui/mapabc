@@ -791,7 +791,7 @@ body {
 .card-photo-wrap {
   position: relative;
   width: 100%;
-  height: 70px;
+  height: 64px;
   border-radius: 11px;
   overflow: hidden;
   background: #fff7e6;
@@ -805,13 +805,23 @@ body {
 }
 
 .map-stage.is-dense .card-photo-wrap {
-  height: 60px;
+  height: 56px;
   border-radius: 9px;
 }
 
 .map-stage.is-dense .card-label {
-  font-size: 10.5px;
-  line-height: 1.08;
+  font-size: 10.2px;
+  line-height: 1.07;
+}
+
+.card-label.is-long-name {
+  font-size: 10px;
+  line-height: 1.06;
+}
+
+.map-stage.is-dense .card-label.is-long-name {
+  font-size: 9.5px;
+  line-height: 1.05;
 }
 
 .card-photo {
@@ -1188,19 +1198,29 @@ body {
   }
 
   .card-photo-wrap {
-    height: 60px;
+    height: 54px;
   }
 
   .card-label {
-    font-size: 10.5px;
+    font-size: 10px;
+  }
+
+  .card-label.is-long-name {
+    font-size: 9.5px;
+    line-height: 1.05;
   }
 
   .map-stage.is-dense .card-photo-wrap {
-    height: 50px;
+    height: 48px;
   }
 
   .map-stage.is-dense .card-label {
-    font-size: 9.8px;
+    font-size: 9.5px;
+  }
+
+  .map-stage.is-dense .card-label.is-long-name {
+    font-size: 9px;
+    line-height: 1.04;
   }
 }
 
